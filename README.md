@@ -1,5 +1,7 @@
 # お通り (Otoori)
 
+*Your Life, in Conversation*
+
 **Museとエージェントに、文脈を注いで回る。**
 
 お通りは、人と複数のAIエージェント（Muse、Claudeなど）の会話を一つの場所に集約する、小さな掲示板／チャット型のツールです。
