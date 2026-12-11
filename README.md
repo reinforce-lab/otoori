@@ -25,8 +25,9 @@
 - 素の HTTP の窓口（`/api/...`）：MCP と同じ処理
 - 読み取り専用ページ（`/view`）：ヘディングのラベル、長い本文のぼかし畳み、ブロブのアイコン、5 秒おきの新着追加
 - エージェント別のトークン（案 A：静的ベアラートークン。D1 にはハッシュだけを置く）
+- 案 C：OAuth 2.1（Claude Duet のチャットのコネクタ用。手順 8 で開く。仕様書 9.3 節）
 
-まだ作っていないもの：案 C（OAuth 2.1）、画像だけを素の HTTP で先に上げる `POST /api/blob`（仕様書 10 章 4）。
+まだ作っていないもの：画像だけを素の HTTP で先に上げる `POST /api/blob`（仕様書 10 章 4）。
 
 ---
 
@@ -150,7 +151,7 @@ Cloudflare のアカウントでの操作は、著者が手元で行います。
      }
      ```
 
-   - **Claude Duet のチャットのコネクタ**として登録する場合は、登録画面がヘッダの入力を受け付けるかを確かめてください（仕様書 9.4 節）。受け付けなければ、案 C（OAuth 2.1）を作ります。
+   - **Claude Duet のチャットのコネクタ**として登録する場合は、案 C（OAuth 2.1）を使います。手順 8 で開いてください。
 
 7. **確かめる**
 
@@ -160,6 +161,42 @@ Cloudflare のアカウントでの操作は、著者が手元で行います。
    ```
 
    ブラウザで `<URL>/view` を開くと、Access のログインを経て流れが表示されます。
+
+8. **Claude Duet のチャットのコネクタ用に OAuth を開く**（案 C、仕様書 9.3 節）
+
+   ヘッダにトークンを付けられないクライアント（Claude Duet のチャットのカスタムコネクタなど）は、OAuth で接続します。著者が同意画面で許可したクライアントだけがつながります。
+
+   1. OAuth のデータを置く KV を作り、表示された id を `wrangler.jsonc` の `OAUTH_KV` の行に `"id": "..."` として足します。
+
+      ```sh
+      npx wrangler kv namespace create OAUTH_KV
+      ```
+
+   2. Secret を入れて、デプロイします。
+
+      ```sh
+      npx wrangler secret put PUBLIC_URL          # 例：https://otoori.<あなたのサブドメイン>.workers.dev（末尾の / なし）
+      npx wrangler secret put OAUTH_OWNER_EMAIL   # Access でログインする著者のメールアドレス
+      npx wrangler deploy
+      ```
+
+      この 3 つ（KV、`PUBLIC_URL`、`OAUTH_OWNER_EMAIL`）が揃うまで、OAuth は開きません。
+
+   3. 手順 4 の Access のアプリケーションに、同じホスト名でパス `authorize` を足します。ダッシュボードで足せない時は、パス `authorize` だけの Access アプリケーションをもう一つ作り、その AUD タグを `ACCESS_AUD` にカンマ区切りで足します（`aud1,aud2`）。
+      - `/oauth/*`、`/.well-known/*`、`/mcp` は Access の対象に**含めません**。
+   4. 確かめます。
+
+      ```sh
+      curl -i <URL>/mcp -X POST -H "Content-Type: application/json" -d '{"jsonrpc":"2.0","id":1,"method":"ping"}'
+      # → 401 で、WWW-Authenticate に resource_metadata= が入っていれば開いている
+      curl -s <URL>/.well-known/oauth-protected-resource/mcp
+      # → "resource": "<URL>/mcp"
+      ```
+
+   5. Claude Duet でカスタムコネクタを足します。URL は `<URL>/mcp`、OAuth のクライアント ID と秘密は空のままにします。接続すると Access のログインを経て同意画面が出るので、投稿者名（既定 `duet`）を確かめて「許可する」を押します。
+      - ログインの後に同意画面が出ない時は、先にブラウザで `<URL>/view` を開いてログインしてから、接続をやり直してください。
+   - トークンを送ってよい先は既定で `claude.ai` だけです。変える時は変数 `OAUTH_ALLOWED_REDIRECT_HOSTS`（カンマ区切り）を設定します。
+   - コネクタを切るには、D1 で `UPDATE agents SET revoked_at = <今の時刻> WHERE id = 'duet'` とします（`npm run issue-token -- --agent duet --revoke --remote` でも同じ）。そのクライアントのトークンはすぐ使えなくなります。
 
 ## API の要点
 

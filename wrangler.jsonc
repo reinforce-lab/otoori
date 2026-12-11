@@ -3,12 +3,21 @@
 	"name": "otoori",
 	"main": "src/index.ts",
 	"compatibility_date": "2026-12-01",
+	// 案 C（OAuth）で Client ID Metadata Document を取りに行く時の SSRF 対策（workers-oauth-provider の要件）
+	"compatibility_flags": ["global_fetch_strictly_public"],
 	"d1_databases": [
 		{
 			"binding": "DB",
 			"database_name": "otoori",
 			"database_id": "b371d63c-a4e0-4eb8-a720-bc26988c47fc",
 			"migrations_dir": "migrations"
+		}
+	],
+	// 案 C（OAuth）のクライアント・認可・トークンのハッシュを置く KV。
+	// `npx wrangler kv namespace create OAUTH_KV` で作り、表示された id をここに "id" として足す（README 参照）
+	"kv_namespaces": [
+		{
+			"binding": "OAUTH_KV"
 		}
 	],
 	"vars": {
@@ -19,6 +28,8 @@
 		"RATE_LIMIT_PER_HOUR": "600"
 	},
 	// ACCESS_TEAM_DOMAIN と ACCESS_AUD は `wrangler secret put` で入れる（README 参照）
+	// 案 C（OAuth）を開くには、さらに PUBLIC_URL と OAUTH_OWNER_EMAIL を Secret に入れる。
+	// トークンを送ってよいリダイレクト先は OAUTH_ALLOWED_REDIRECT_HOSTS（既定 claude.ai）
 	"observability": {
 		"enabled": true
 	}
