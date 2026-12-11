@@ -35,6 +35,17 @@ h1 { font-size: 1.2em; }
 .msg.speaker-human { align-self: flex-end; align-items: flex-end; }
 .meta { font-size: .75em; color: var(--muted); margin: 0 .9rem .2em; line-height: 1.5; }
 .meta .who { font-weight: 600; color: var(--fg); }
+/* 話者の記号。形は view.ts、色はここで決める */
+.sym { display: inline-block; width: 1.4em; height: 1.4em; margin-right: .35em; vertical-align: -.35em; }
+.sym-author { color: #c2577f; }
+.sym-muse { color: #7a5bc7; }
+.sym-duet-macstudio { color: #3f74c4; }
+.sym-agent, .sym-other { color: var(--muted); }
+@media (prefers-color-scheme: dark) {
+  .sym-author { color: #d77a9c; }
+  .sym-muse { color: #9a82dc; }
+  .sym-duet-macstudio { color: #6b98dc; }
+}
 .meta .via, .meta .occurred, .meta .redactions { font-weight: 400; color: var(--muted); }
 .meta .seq { color: var(--muted); text-decoration: none; margin-left: .3em; }
 .meta .seq:hover { text-decoration: underline; }

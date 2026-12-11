@@ -71,11 +71,31 @@ function page(title: string, main: string, opts: { live?: boolean; lastSeq?: num
 </body></html>`;
 }
 
+// 話者名の前に付ける小さな記号。インライン SVG で描き、色は CSS のクラスで付ける（外部の画像は使わない）
+// 形は話者ごとに固定：著者＝人の形、Muse＝ひし形、Claude Duet（Mac Studio）＝角の丸い四角に点ふたつ。
+// 知らないエージェントは輪、その他の話者は点線の輪
+const SYMBOLS: Record<string, string> = {
+  author: `<circle cx="8" cy="8" r="8" fill="currentColor"/><circle cx="8" cy="6.2" r="2.4" fill="#fff"/><path d="M3.6 13.2a4.4 3.6 0 0 1 8.8 0z" fill="#fff"/>`,
+  muse: `<path d="M8 .6 15.4 8 8 15.4.6 8z" fill="currentColor"/><path d="M8 5.2 10.8 8 8 10.8 5.2 8z" fill="#fff"/>`,
+  "duet-macstudio": `<rect x=".5" y=".5" width="15" height="15" rx="4" fill="currentColor"/><circle cx="5.6" cy="8" r="1.9" fill="#fff"/><circle cx="10.4" cy="8" r="1.9" fill="#fff"/>`,
+  agent: `<circle cx="8" cy="8" r="6.3" fill="none" stroke="currentColor" stroke-width="2.4"/>`,
+  other: `<circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-dasharray="2.6 2"/>`,
+};
+
+const KNOWN_AGENT_SYMBOLS = new Set(["muse", "duet-macstudio"]);
+
+function speakerSymbol(m: { speaker: string; posted_by: string }) {
+  const key =
+    m.speaker === "human" ? "author" : m.speaker === "agent" ? (KNOWN_AGENT_SYMBOLS.has(m.posted_by) ? m.posted_by : "agent") : "other";
+  return `<svg class="sym sym-${key}" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">${SYMBOLS[key]}</svg>`;
+}
+
 function speakerLabel(m: { speaker: string; posted_by: string }, names: Map<string, string>) {
   const agent = names.get(m.posted_by) ?? m.posted_by;
-  if (m.speaker === "human") return `著者 <span class="via">via ${escapeHtml(agent)}</span>`;
-  if (m.speaker === "agent") return escapeHtml(agent);
-  return `その他 <span class="via">via ${escapeHtml(agent)}</span>`;
+  const sym = speakerSymbol(m);
+  if (m.speaker === "human") return `${sym}著者 <span class="via">via ${escapeHtml(agent)}</span>`;
+  if (m.speaker === "agent") return `${sym}${escapeHtml(agent)}`;
+  return `${sym}その他 <span class="via">via ${escapeHtml(agent)}</span>`;
 }
 
 function blobIcons(blobs: BlobRef[]) {

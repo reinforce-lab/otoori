@@ -1,9 +1,24 @@
 import { describe, expect, it } from "vitest";
 import { checkViewAccess, verifyAccessJwt } from "../src/access";
+import { renderMessage } from "../src/view";
 import type { Env } from "../src/env";
 import { callOk, fetchWorker, insertRaw, makeAgent, PNG_1PX, testEnv } from "./helpers";
 
 describe("読み取り専用ページ（仕様書 7 章）", () => {
+  it("話者名の前に話者ごとの記号を付け、知らないエージェントには汎用の記号を付ける", () => {
+    const names = new Map([["muse", "Muse"], ["duet-macstudio", "Claude Duet (Mac Studio)"]]);
+    const base = { seq: 1, received_at: "2026-12-11T12:00:00.000Z", body: "x", blobs: [] };
+    const sym = (speaker: string, posted_by: string) =>
+      /class="sym sym-([a-z-]+)"/.exec(renderMessage({ ...base, speaker, posted_by } as any, names))?.[1];
+    expect(sym("human", "duet-macstudio")).toBe("author");
+    expect(sym("agent", "muse")).toBe("muse");
+    expect(sym("agent", "duet-macstudio")).toBe("duet-macstudio");
+    expect(sym("agent", "someone-new")).toBe("agent");
+    expect(sym("agent", "constructor")).toBe("agent");
+    expect(sym("other", "muse")).toBe("other");
+    expect(renderMessage({ ...base, speaker: "agent", posted_by: "muse" } as any, names)).toContain('aria-hidden="true"');
+  });
+
   it("/view：ヘディングを本文の上のラベルに出し、エージェントの書いた HTML は動かない形にする", async () => {
     const a = await makeAgent("viewer-muse", "Muse");
     const r = await callOk(a.token, "append", {
