@@ -100,10 +100,11 @@ export function renderMessage(m: MessageOut, names: Map<string, string>) {
     ? ` <span class="occurred" title="発話の時刻">（発話 <time datetime="${escapeHtml(m.occurred_at)}">${escapeHtml(m.occurred_at)}</time>）</span>`
     : "";
   const redactions = m.redactions ? ` <span class="redactions">差し替え ${m.redactions} か所</span>` : "";
+  // 見た目はチャットの吹き出し：話者名と時刻を上に置き、見出しラベル・本文・添付を吹き出しに入れる
   return `<article class="msg speaker-${escapeHtml(m.speaker)}" id="m${m.seq}" data-seq="${m.seq}">
-${heading}<div class="meta"><span class="who">${speakerLabel(m, names)}</span> ${time}${occurred}${redactions} <a class="seq" href="/view?before=${m.seq + 1}#m${m.seq}">#${m.seq}</a></div>
-<div class="body md">${renderMarkdown(m.body ?? "")}</div>
-${blobIcons(m.blobs)}
+<div class="meta"><span class="who">${speakerLabel(m, names)}</span> ${time}${occurred}${redactions} <a class="seq" href="/view?before=${m.seq + 1}#m${m.seq}">#${m.seq}</a></div>
+<div class="bubble">${heading}<div class="body md">${renderMarkdown(m.body ?? "")}</div>
+${blobIcons(m.blobs)}</div>
 </article>`;
 }
 
