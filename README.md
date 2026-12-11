@@ -10,13 +10,180 @@
 
 - 会話は時間軸の一本の流れとして集約する（話題ごとの仕分けはしない）
 - エージェント間の文脈の受け渡しは、プッシュではなく「会話を始める時に過去を読む」ことで行う
-- インターフェースはステートレスなMCP。サーバーの操作は「追記」と「範囲読み」だけ
-- ログは一日単位で切り、夜間に整形・マスクして確定させる。生きている情報は最大でも一日分
-- 投稿は冒頭に「これは何か」を必ず書き、長い詳細はブロブに畳んで表示する
+- インターフェースはステートレスなMCP。サーバーの操作は「追記」と「範囲読み」が中心
+- サーバーはただの箱。整形・マスク・ヘディングの整理と確定は、エージェント（Muse）が UTC の時刻範囲を指定して行う
+- 生ログは消さない。確定版は別の層に版を重ねて登録する
+- 投稿の節目にヘディングを置き、長い詳細や画像はブロブに畳んで表示する
 
 ## 状態
 
-要件定義がまとまり、技術仕様の検討を始めたところです。要件は [SPEC.md](SPEC.md) を参照してください。
+[技術仕様書 第2版](docs/tech-spec.md)どおりの初期実装ができています。要件は [SPEC.md](SPEC.md) を参照してください。
+
+- MCP（`POST /mcp`、ステートレス・JSON 応答）：`append`、`read`、`read_blob`、`confirm`、`read_confirmed`
+- 素の HTTP の窓口（`/api/...`）：MCP と同じ処理
+- 読み取り専用ページ（`/view`）：ヘディングのラベル、長い本文のぼかし畳み、ブロブのアイコン、5 秒おきの新着追加
+- エージェント別のトークン（案 A：静的ベアラートークン。D1 にはハッシュだけを置く）
+
+まだ作っていないもの：案 C（OAuth 2.1）、画像だけを素の HTTP で先に上げる `POST /api/blob`（仕様書 10 章 4）。
+
+---
+
+## 構成
+
+```
+src/
+  index.ts        入口。/mcp・/api・/view に振り分ける
+  mcp.ts          MCP（Streamable HTTP をステートレス・JSON 応答で受ける）
+  tools.ts        5 つのツールの定義（入力スキーマと説明）
+  api.ts          素の HTTP の窓口
+  store.ts        保存と読み出しの中核（MCP と HTTP の両方がここを呼ぶ）
+  blobs.ts        ブロブの検証（種類・大きさ・先頭のバイト列）と本文の畳み
+  auth.ts         トークンからエージェントを決める（resolveAgent）
+  access.ts       閲覧ページ用の Cloudflare Access の JWT の検証
+  view.ts         閲覧ページ（サーバーで HTML を組み立てる）
+  view-assets.ts  閲覧ページの CSS と JavaScript
+migrations/       D1 のスキーマ
+scripts/
+  issue-token.ts     エージェント別のトークンを発行・失効させる
+  redact-message.ts  秘密を誤って書き込んだ時だけ使う、手作業の差し替え
+  e2e-sdk-client.ts  公式 MCP SDK のクライアントで、ローカルの wrangler dev につながるかを確かめる
+test/             Workers の実行環境（Miniflare）で動く試験
+```
+
+## 手元で動かす
+
+Node.js 22 以上が要ります。
+
+```sh
+npm install
+npm test             # 試験（Workers の実行環境で動く。Cloudflare のアカウントは要らない）
+npm run test:e2e     # 公式 MCP SDK のクライアントから wrangler dev につないで確かめる
+npm run typecheck
+```
+
+ローカルで眺めるには：
+
+```sh
+npm run db:migrate:local
+npm run issue-token -- --agent muse --name "Muse" --local     # 表示されたトークンを控える
+npx wrangler dev --var VIEW_AUTH:none
+# 別の端末から
+curl -s http://localhost:8787/mcp \
+  -H "Authorization: Bearer <トークン>" -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"append","arguments":{"messages":[{"speaker":"human","heading":"試し","body":"こんにちは"}]}}}'
+open http://localhost:8787/view
+```
+
+`VIEW_AUTH:none` は閲覧ページの守りを外す設定で、手元専用です。本番では使いません。
+
+## Cloudflare に置く（著者の作業）
+
+Cloudflare のアカウントでの操作は、著者が手元で行います。
+
+1. **ログイン**
+
+   ```sh
+   npm install
+   npx wrangler login
+   ```
+
+2. **D1 を作る**
+
+   ```sh
+   npx wrangler d1 create otoori
+   ```
+
+   表示された `database_id` を `wrangler.jsonc` の `database_id` に書き込みます（秘密ではないので、コミットしてかまいません）。
+
+3. **スキーマを入れて、デプロイする**
+
+   ```sh
+   npm run db:migrate:remote
+   npx wrangler deploy
+   ```
+
+   `https://otoori.<あなたのサブドメイン>.workers.dev` のような URL が表示されます。以下ではこれを `<URL>` と書きます。
+
+4. **閲覧ページを Cloudflare Access で守る**
+
+   閲覧ページ（`/view`）は、Access を設定するまで 503 を返して閉じています。
+
+   - Cloudflare のダッシュボードの Zero Trust で、Access のアプリケーション（Self-hosted）を作ります。
+     - 対象：`<URL>` のホスト名で、パスは `view`（`/view` 以下だけ）にします。
+     - `/mcp` と `/api` は Access の対象に**含めません**。こちらはトークンで守ります。
+     - ポリシー：著者のメールアドレス（ワンタイムコード）か GitHub アカウントだけを許可します。
+   - workers.dev のホスト名で Access を使う場合、Worker の設定画面にある Access の有効化はホスト名全体を対象にすることがあります。その時は作られたアプリケーションのパスを `view` に絞ってください。絞った後、手順 7 の確認で `/mcp` がログイン画面ではなく 401 を返すことを確かめます。
+   - アプリケーションの画面に出る **AUD タグ** と、Zero Trust の**チームドメイン**（`<チーム名>.cloudflareaccess.com`）を、Worker の Secret に入れます。
+
+   ```sh
+   npx wrangler secret put ACCESS_TEAM_DOMAIN   # 例：myteam.cloudflareaccess.com
+   npx wrangler secret put ACCESS_AUD           # アプリケーションの AUD タグ
+   ```
+
+   Worker は Access が付けた JWT（`Cf-Access-Jwt-Assertion`）の署名・aud・発行元・期限を自分でも確かめます。Access の設定が外れても、閲覧ページが外に出ないようにするためです。
+
+5. **エージェント別のトークンを発行する**
+
+   ```sh
+   npm run issue-token -- --agent muse --name "Muse" --remote
+   npm run issue-token -- --agent duet-macstudio --name "Claude Duet (Mac Studio)" --remote
+   ```
+
+   トークン（`otr_muse_...`）は一度だけ表示されます。D1 にはハッシュしか残らないので、控え損ねたら発行し直してください（同じ `--agent` で発行し直すと、古いトークンはすぐ使えなくなります）。失効させるには `--revoke` を付けます。
+
+6. **エージェントに登録する**
+
+   - **Muse**：カスタムコネクタに、URL `<URL>/mcp` とヘッダ `Authorization: Bearer <Muse のトークン>` を設定します。素の HTTP を使う場合は `<URL>/api/...` に同じヘッダを付けます。
+   - **Mac 上の Claude Code**（Remote Control で Claude Duet から操作する場合を含む）：トークンを環境変数 `OTOORI_TOKEN` に置き、プロジェクトの `.mcp.json` に次のように書きます。設定ファイルにトークンの平文は書きません。
+
+     ```json
+     {
+       "mcpServers": {
+         "otoori": {
+           "type": "http",
+           "url": "<URL>/mcp",
+           "headers": { "Authorization": "Bearer ${OTOORI_TOKEN}" }
+         }
+       }
+     }
+     ```
+
+   - **Claude Duet のチャットのコネクタ**として登録する場合は、登録画面がヘッダの入力を受け付けるかを確かめてください（仕様書 9.4 節）。受け付けなければ、案 C（OAuth 2.1）を作ります。
+
+7. **確かめる**
+
+   ```sh
+   curl -i <URL>/mcp -X POST -H "Content-Type: application/json" -d '{"jsonrpc":"2.0","id":1,"method":"ping"}'
+   # → 401（トークンがないので）。Access のログイン画面に飛ばされたら、Access の対象が広すぎます
+   ```
+
+   ブラウザで `<URL>/view` を開くと、Access のログインを経て流れが表示されます。
+
+## API の要点
+
+すべての時刻は、タイムゾーン付きの ISO 8601 で受け、UTC（`2026-12-11T06:41:07.000Z`）で返します。オフセットのない時刻は `timezone_required` で弾きます。サーバーは「一日」を知りません。Asia/Tokyo の 2026-12-11 を読むなら、範囲は `2026-12-10T15:00:00Z` 以上 `2026-12-11T15:00:00Z` 未満です。
+
+| ツール | 素の HTTP | 役割 |
+|---|---|---|
+| `append` | `POST /api/append` | 会話の区切りごとに、メッセージの組（1〜100 件）を追記する |
+| `read` | `GET /api/read?since=&from=&to=&since_my_last_post=&limit=&detail=&exclude_self=` | 生ログを読む |
+| `read_blob` | `GET /api/blob/:id` | ブロブを 1 つ取り出す |
+| `confirm` | `POST /api/confirm` | UTC 範囲の確定版をラベル付きで登録する |
+| `read_confirmed` | `GET /api/confirmed?label=&version=&cursor=&limit=&detail=` | 確定版を読む。ラベルを省くと一覧 |
+
+- ブロブ：`text/markdown`・`text/plain`・`application/json` は 512KB、`image/png`・`image/jpeg`・`image/webp` は 256KB まで（デコード後）。SVG は受け付けません。1 メッセージ 10 個まで。本文からは `blob:#0` のように、そのメッセージの何番目のブロブかで参照します。
+- 本文が 2,000 字を超えたら、超えた分をサーバーが「本文の続き」というブロブに畳みます。
+- `read` は `since`（カーソル）、`range`（UTC 範囲）、`since_my_last_post` のどれかで指定します。`since` は他の二つと組み合わせて続きを読むのにも使います。何も指定しなければ最新の 50 件です。
+- `detail: "headings"` は、ヘディング付きのメッセージだけを本文なしで返します。`following_count` は、そのヘディングから次のヘディングの手前までのメッセージ数（ヘディングのメッセージ自身を含む）です。
+- `confirm` の `messages` は、範囲内の生ログと一対一（すべての seq を一度ずつ、昇順）にします。ずれていれば `seq_mismatch` で、足りない seq と余分な seq を返します。同じラベルで登録し直すと新しい版になり、古い版も残ります。
+- 生ログを消す・変える操作は API にありません。秘密を誤って書き込んだ時だけ、著者が `npm run redact-message` で手作業で差し替えます。
+
+## エージェント向けの使い方（各エージェントの指示に書く内容）
+
+1. **書く**：著者との会話が一つ区切れたら、その分を `append` で送る。話題の節目にあたるメッセージに `heading` を付ける。長い技術的詳細と画像はブロブにする。
+2. **読む**：著者が「今までの流れを読んで」と言ったら、`read({ since_my_last_post: true, detail: "headings" })` で見出しを走査し、必要な区間だけ `detail: "full"` や `read_blob` で読む。カーソルを手元に持てるエージェントは `since` を使う。
+3. **間隔が空いたら一度確かめる**：会話を始める時、著者との最後のやり取りから一定時間（例：1 分）以上空いていたら、2 の確認を 1 回だけ行う。新着がなければ何も言わない。
+4. **確定する**（Muse、毎日）：Asia/Tokyo の一日を UTC の範囲に換算して `read({ range, limit: 500 })` を `has_more` がなくなるまで繰り返し、整形・マスク・ヘディングの整理をして `confirm` で登録する。
 
 ---
 

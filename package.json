@@ -1,0 +1,33 @@
+{
+  "name": "otoori",
+  "version": "0.1.0",
+  "private": true,
+  "description": "お通り — 人と複数のAIエージェントの会話を一か所に集める、小さな追記専用の箱（Cloudflare Workers + D1 + MCP）",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:migrate:local": "wrangler d1 migrations apply otoori --local",
+    "db:migrate:remote": "wrangler d1 migrations apply otoori --remote",
+    "issue-token": "tsx scripts/issue-token.ts",
+    "redact-message": "tsx scripts/redact-message.ts",
+    "test": "vitest run",
+    "test:e2e": "tsx scripts/e2e-sdk-client.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "markdown-it": "^15.0.3"
+  },
+  "devDependencies": {
+    "wrangler": "^4.173.1",
+    "vitest": "^5.1.2",
+    "@cloudflare/vitest-plugin": "^1.11.3",
+    "@cloudflare/workers-types": "^5.20261209.1",
+    "typescript": "^5.9.0",
+    "@types/markdown-it": "^14.2.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "tsx": "^4.23.15",
+    "@types/node": "^22.15.0"
+  }
+}

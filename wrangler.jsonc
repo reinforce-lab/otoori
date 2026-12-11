@@ -1,0 +1,24 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "otoori",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "otoori",
+      // `npx wrangler d1 create otoori` で表示される database_id に置き換える
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "vars": {
+    // access：閲覧ページは Cloudflare Access の JWT を検証して通す（本番）
+    // none  ：検証しない（wrangler dev とテスト専用。本番では使わない）
+    "VIEW_AUTH": "access",
+    // エージェントごとの 1 時間あたりの投稿メッセージ数の上限
+    "RATE_LIMIT_PER_HOUR": "600"
+  },
+  // ACCESS_TEAM_DOMAIN と ACCESS_AUD は `wrangler secret put` で入れる（README 参照）
+  "observability": { "enabled": true }
+}
