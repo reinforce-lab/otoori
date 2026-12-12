@@ -29,6 +29,11 @@ const AROUND_HALF = 25;
  * 投稿が画面の下端まで流れ、一番下まで来たときだけ空きが出る。最新へ戻る丸ボタンはこの帯の高さに収まる
  */
 const END_SPACE = `<div class="end-space" aria-hidden="true"></div>`;
+/**
+ * 流れが最新まで届いているページの余白の帯。帯の上の方に、細い横線と「ここまでが最新・20:05」の一行を置き、
+ * これより下に投稿がないことを示す。時刻（最後の投稿の時刻）はページの JavaScript が入れ、投稿がない間は出さない
+ */
+const END_SPACE_LATEST = `<div class="end-space"><div class="end-mark" hidden><span class="end-line" aria-hidden="true"></span><p class="end-text">ここまでが最新<span class="end-sep" aria-hidden="true">・</span><time class="end-time"></time></p></div></div>`;
 const FRAGMENT_MAX = 100;
 
 // ---------------------------------------------------------------- Markdown
@@ -285,9 +290,12 @@ async function olderLink(env: Env, first: MessageOut | undefined, mode: Mode) {
   return prev ? `<a class="older" href="/view?at=${prev.seq}${modeParam}#m${prev.seq}">それより前を読む</a>` : "";
 }
 
-function flowMain(older: string, list: string, mode: Mode, after: string) {
+/** atLatest：流れの後ろが最新まで届いている（最新の流れ、最新まで届いた ?around=N）。余白の帯に目印を置く */
+function flowMain(older: string, list: string, mode: Mode, after: string, atLatest = false) {
   const venues = mode === "columns" ? `<div id="venues" class="venue-head" aria-hidden="true"></div>` : "";
-  return `${older}${venues}<section id="flow" class="flow${mode === "columns" ? " columns" : ""}">${list}</section>${after}${END_SPACE}`;
+  return `${older}${venues}<section id="flow" class="flow${mode === "columns" ? " columns" : ""}">${list}</section>${after}${
+    atLatest ? END_SPACE_LATEST : END_SPACE
+  }`;
 }
 
 const latestLink = (mode: Mode) => `<a class="newer" href="/view${mode === "columns" ? "?mode=columns" : ""}">最新の流れへ</a>`;
@@ -312,7 +320,7 @@ async function flowPage(env: Env, url: URL) {
   const list = msgs.map((m) => renderMessage(m, names, mode)).join("\n");
   const live = !anchored;
   return html(
-    page("お通り", flowMain(older, list, mode, `${empty}${newer}`), {
+    page("お通り", flowMain(older, list, mode, `${empty}${newer}`, live), {
       live,
       lastSeq: live ? head : 0,
       mode,
@@ -362,7 +370,7 @@ async function aroundPage(env: Env, mode: Mode, raw: string) {
   const list = msgs.map((m) => renderMessage(m, names, mode, m.seq === row.seq)).join("\n");
   const live = !hasMore;
   return html(
-    page(`#${row.seq} — お通り`, flowMain(older, list, mode, newer), {
+    page(`#${row.seq} — お通り`, flowMain(older, list, mode, newer, live), {
       live,
       lastSeq: live ? head : 0,
       mode,

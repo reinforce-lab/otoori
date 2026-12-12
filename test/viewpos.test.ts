@@ -49,6 +49,8 @@ describe("投稿の位置で開くリンク（?around=N）", () => {
     expect(html).toContain("それより後を読む");
     expect(html).toContain(`href="/view?around=${seqs[35]}#m${seqs[35]}"`);
     expect(html).not.toContain('data-live="1"');
+    // 後ろに続きがあるので「ここまでが最新」の目印は置かない
+    expect(html).not.toContain("end-mark");
     // 投稿ごとの #番号 は、この形のリンクになる
     expect(html).toContain(`href="/view?around=${seqs[0]}#m${seqs[0]}"`);
   });
@@ -61,6 +63,8 @@ describe("投稿の位置で開くリンク（?around=N）", () => {
     expect(html).toContain('data-mode="columns"');
     expect(html).toContain(`id="m${seqs[3]}"`);
     expect(html).not.toContain("それより後を読む");
+    // 最新まで届いているので、余白の帯に「ここまでが最新」の目印を置く
+    expect(html).toContain('<div class="end-mark" hidden>');
     // 表示の切り替えのリンクも、同じ投稿の位置を保つ
     expect(html).toContain(`href="/view?around=${seqs[3]}&amp;mode=single#m${seqs[3]}"`);
   });
