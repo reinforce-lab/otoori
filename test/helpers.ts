@@ -39,9 +39,25 @@ export async function mcp(token: string, method: string, params?: unknown, heade
   return res;
 }
 
-/** tools/call を呼んで、structuredContent と isError を返す */
+/**
+ * 話した時刻（occurred_at）は第3版から必須。試験の多くは時刻そのものを見ないので、
+ * 省いたメッセージには今の時刻を補う。必須であることの試験は withOccurredAt を通さずに mcp で直接呼ぶ
+ */
+export function withOccurredAt(args: unknown): unknown {
+  if (!args || typeof args !== "object" || !Array.isArray((args as { messages?: unknown }).messages)) return args;
+  const a = args as { messages: unknown[] };
+  const now = new Date().toISOString();
+  return {
+    ...a,
+    messages: a.messages.map((m) =>
+      m && typeof m === "object" && !Array.isArray(m) && !("occurred_at" in m) ? { ...m, occurred_at: now } : m,
+    ),
+  };
+}
+
+/** tools/call を呼んで、structuredContent と isError を返す（append の occurred_at は補う） */
 export async function call(token: string, name: string, args: unknown) {
-  const res = await mcp(token, "tools/call", { name, arguments: args });
+  const res = await mcp(token, "tools/call", { name, arguments: name === "append" ? withOccurredAt(args) : args });
   if (res.status !== 200) throw new Error(`HTTP ${res.status}: ${await res.text()}`);
   const body = (await res.json()) as { result: { isError?: boolean; structuredContent: any; content: any[] } };
   return { isError: !!body.result.isError, data: body.result.structuredContent, content: body.result.content };
@@ -84,6 +100,13 @@ export async function countMessages(): Promise<number> {
 }
 
 export function api(token: string | null, path: string, init: RequestInit = {}) {
+  if (path === "/api/append" && typeof init.body === "string") {
+    try {
+      init = { ...init, body: JSON.stringify(withOccurredAt(JSON.parse(init.body))) };
+    } catch {
+      // JSON でない本文は、そのまま送る（invalid_json の試験）
+    }
+  }
   const headers = new Headers(init.headers);
   if (token) headers.set("Authorization", `Bearer ${token}`);
   if (init.body) headers.set("Content-Type", "application/json");

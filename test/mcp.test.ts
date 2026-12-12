@@ -33,13 +33,13 @@ describe("MCP トランスポート（仕様書 5.1 節）", () => {
     expect(await res.text()).toBe("");
   });
 
-  it("tools/list は 5 つのツールを返し、読み取りの 3 つに readOnlyHint を付ける", async () => {
+  it("tools/list は 7 つのツールを返し、読み取りの 5 つに readOnlyHint を付ける", async () => {
     const a = await makeAgent();
     const body = (await (await mcp(a.token, "tools/list")).json()) as any;
     const tools = body.result.tools as any[];
-    expect(tools.map((t) => t.name).sort()).toEqual(["append", "confirm", "read", "read_blob", "read_confirmed"]);
+    expect(tools.map((t) => t.name).sort()).toEqual(["append", "confirm", "peek", "read", "read_blob", "read_confirmed", "search"]);
     const ro = tools.filter((t) => t.annotations.readOnlyHint).map((t) => t.name).sort();
-    expect(ro).toEqual(["read", "read_blob", "read_confirmed"]);
+    expect(ro).toEqual(["peek", "read", "read_blob", "read_confirmed", "search"]);
     for (const t of tools) expect(t.inputSchema.type).toBe("object");
   });
 

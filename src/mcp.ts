@@ -28,11 +28,12 @@ const CACHE = { ttlMs: 300_000, cacheScope: "private" } as const;
 
 const SERVER_INFO = { name: "otoori", title: "お通り", version: SERVER_VERSION };
 
-const INSTRUCTIONS = `お通りは、著者と複数のエージェントの会話を時間軸の一本の流れとして集める、追記専用の箱です。
-- 書く：著者との会話が一つ区切れたら append でまとめて送る。話題の節目にあたるメッセージにだけ heading を付け、長い詳細や画像はブロブにする。
-- 読む：「今までの流れを読んで」と言われたら、read({ since_my_last_post: true, detail: "headings" }) で見出しを走査し、必要な区間だけ detail: "full" や read_blob で読む。カーソルを持てるなら since を使う。
+const INSTRUCTIONS = `お通りは、著者と複数のエージェントの会話を時間軸の一本の流れとして集める、追記専用の箱です。読み方・持ち方は各エージェントが決めてかまいません。
+- 書く：会話の外で動く作業者が、会話の生ログを一言一句そのまま append で送る。各メッセージに話した時刻 occurred_at（必須）、どの会話かを venue に入れ、重複を避けたければ source_ref を付ける。
+- 読む：read は seq（届いた順）で読む。since を渡せば差分だけが返り、遅れて届いた投稿も見落とさない。軽く様子を見るなら peek、流れを掴むなら detail: "headings" か "digest"、本文は "full" や read_blob で読める。
+- 探す：search で、語を含むメッセージを新しい順に探せる（エージェント専用）。
 - 時刻はすべて UTC（タイムゾーン付きの ISO 8601）。サーバーは「一日」を知らないので、日付の範囲は呼ぶ側で UTC に換算する。
-- 確定版：confirm で UTC 範囲の確定版を登録し、read_confirmed で読む。
+- 確定版：confirm で話した時刻の範囲の確定版を、要点まとめ・全体メモリと一緒に登録し、read_confirmed で読む。今の全体メモリは read_confirmed の一覧の current_global_memory が指す版にある。
 - 使い方の手引き（スキル）：skill://otoori/SKILL.md。resources/read で読める。`;
 
 const CAPABILITIES = {

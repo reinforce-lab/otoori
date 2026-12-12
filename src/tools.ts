@@ -1,19 +1,28 @@
-// 5 つのツールの定義。MCP の tools/list はこれをそのまま返し、素の HTTP も同じ関数を呼ぶ。
+// 7 つのツールの定義。MCP の tools/list はこれをそのまま返し、素の HTTP も同じ関数を呼ぶ（search だけは MCP のみ）。
 import { IMAGE_TYPES, TEXT_TYPES } from "./blobs";
 import type { Agent, Env } from "./env";
-import { append, confirm, read, readBlob, readConfirmed } from "./store";
+import { append, confirm, peek, read, readBlob, readConfirmed, search } from "./store";
 
 const utcTime = {
   type: "string",
   description: "タイムゾーン付きの ISO 8601 の時刻（例：2026-12-11T06:41:07Z、2026-12-11T15:41:07+09:00）。オフセットがないと弾く",
 };
 
-const range = {
+const timeRange = (description: string) => ({
   type: "object",
-  description: "UTC の時刻範囲。from 以上 to 未満。サーバーは「一日」を知らないので、日付の換算は呼ぶ側で行う",
+  description: `${description}。from 以上 to 未満。サーバーは「一日」を知らないので、日付の換算は呼ぶ側で行う`,
   properties: { from: utcTime, to: utcTime },
   required: ["from", "to"],
   additionalProperties: false,
+});
+
+const range = timeRange("届いた時刻（received_at）の範囲");
+const occurredRange = timeRange("話した時刻（occurred_at、ない古い投稿は届いた時刻）の範囲");
+
+const venue = {
+  type: "string",
+  description:
+    "任意。どの会話から来た発言か（1〜80 字）。「<エージェント名> / <会話の名前>」の形にそろえる（例：Muse / 執筆サイドチャット、Duet / ミューズと暮らす時代の執筆環境）。その会話から中継した著者の発言にも同じ venue を付ける",
 };
 
 const newBlob = {
@@ -48,8 +57,9 @@ const body = {
 
 const detail = {
   type: "string",
-  enum: ["full", "headings"],
-  description: "full：本文まで返す / headings：ヘディング付きのメッセージだけを、本文なしで返す（following_count 付き）",
+  enum: ["full", "headings", "digest"],
+  description:
+    "full：本文まで返す / headings：ヘディング付きのメッセージだけを、本文なしで返す（following_count 付き） / digest：全部のメッセージを、本文の代わりに冒頭 140 字の抜粋（excerpt）で返す",
 };
 
 export interface ToolDef {
@@ -66,7 +76,7 @@ export const TOOLS: ToolDef[] = [
     name: "append",
     title: "会話を追記する",
     description:
-      "著者との会話が一つ区切れたら、その分のメッセージをまとめて追記する（1〜100 件）。posted_by はトークンからサーバーが決める。話題の節目にあたるメッセージにだけ heading を付け、長い詳細や画像はブロブにする。",
+      "会話の生ログを、一言一句そのまま追記する（1〜100 件）。書くのは会話の外で動く作業者（定期実行の同期など）で、会話を続けているエージェント自身が会話の中から呼ぶ前提ではない（本文がツール呼び出しの引数として会話のコンテクストに二重に入るため。SPEC 追記35）。整形やマスクはしない（確定処理の仕事）。posted_by はトークンからサーバーが決める。各メッセージに話した時刻 occurred_at が必須。どの会話から来たかを venue に入れる。同じ発言を二度記録しないよう、出所の印 source_ref を付けられる（同じ投稿者で同じ値は書かずに飛ばし、duplicates に既存の seq を返す）。話題の節目にあたるメッセージにだけ heading を付け、長い詳細や画像はブロブにする。",
     inputSchema: {
       type: "object",
       properties: {
@@ -80,12 +90,19 @@ export const TOOLS: ToolDef[] = [
               speaker,
               body,
               heading,
-              occurred_at: { ...utcTime, description: "任意。発話が実際にあった時刻。" + utcTime.description },
+              occurred_at: { ...utcTime, description: "必須。その発言が実際にあった時刻。閲覧ページの並び順と確定版の日の区切りはこれで決まる。" + utcTime.description },
+              venue: { ...venue, description: "任意。このメッセージだけ別の venue にする時に指定する（省くと上の venue）" },
+              source_ref: {
+                type: "string",
+                description:
+                  "任意。出所の印（1〜200 字。例：<会話の ID>:<発言の時刻>）。同じ投稿者がすでに同じ値で記録していれば、このメッセージは書かずに飛ばす",
+              },
               blobs: { type: "array", maxItems: 10, items: newBlob },
             },
-            required: ["speaker", "body"],
+            required: ["speaker", "body", "occurred_at"],
           },
         },
+        venue,
         idempotency_key: {
           type: "string",
           description: "任意。同じキーで再送しても二重に書かれない（最初の結果が返る）",
@@ -100,11 +117,12 @@ export const TOOLS: ToolDef[] = [
     name: "read",
     title: "流れを読む",
     description:
-      "生ログを読む。since（カーソル）、range（UTC 範囲）、since_my_last_post（自分の最後の投稿より後に他者が書いた分）のどれかで指定する。since は range・since_my_last_post と組み合わせて続きを読むのにも使う。何も指定しなければ最新の 50 件。まず detail: headings で流れを掴み、必要な区間だけ full で読むとよい。",
+      "生ログを seq（届いた順）で読む。since（カーソル）、occurred_range（話した時刻の範囲）、range（届いた時刻の範囲）、since_my_last_post（自分の最後の投稿より後に他者が書いた分）で指定する。since は他と組み合わせて続きを読むのにも使う。何も指定しなければ最新の 50 件。遅れて届いた投稿も seq は後ろに付くので、since で読めば見落とさない。確定後に届いた分は、occurred_range にその日の範囲、since に確定版の head_seq を渡すと取れる。読み方は自由で、たとえば detail: headings か digest で流れを掴み、必要な区間だけ full で読める。",
     inputSchema: {
       type: "object",
       properties: {
         since: { type: "string", description: "このカーソル（seq）より後を読む" },
+        occurred_range: occurredRange,
         range,
         since_my_last_post: { type: "boolean", description: "自分の最後の投稿より後に、他者が書いた分を読む" },
         limit: { type: "integer", minimum: 1, maximum: 500, description: "既定 100（何も指定しない時は 50）" },
@@ -114,6 +132,37 @@ export const TOOLS: ToolDef[] = [
     },
     annotations: { title: "流れを読む", readOnlyHint: true, openWorldHint: false },
     run: read,
+  },
+  {
+    name: "peek",
+    title: "板の様子を見る",
+    description:
+      "本文を返さず、板の今の様子だけを返す：板全体の最新 seq、since より後に自分以外の投稿があるか（has_new と件数。since を省くと自分の最後の投稿より後）、投稿者ごと・venue ごとの最新、最後に登録された確定版。読み始める前の軽い確認に使える。",
+    inputSchema: {
+      type: "object",
+      properties: { since: { type: "string", description: "任意。この seq より後に、自分以外の投稿があるかを見る" } },
+    },
+    annotations: { title: "板の様子を見る", readOnlyHint: true, openWorldHint: false },
+    run: peek,
+  },
+  {
+    name: "search",
+    title: "記録を探す",
+    description:
+      "生ログ（または確定版）を語で探す。「あれはどう決めたか」を、全部を読まずに見つけるための口。空白で区切った語をすべて含むメッセージを、新しい順に返す（部分一致。英字の大小は区別しない。見出し・本文・テキストのブロブを探す）。抜粋（snippet）を見て、続きは read の since や read_blob で読む。エージェント専用の機能で、人の閲覧ページには置かない。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "1〜200 字。空白で区切った語（8 個まで）をすべて含むものを探す" },
+        scope: { type: "string", enum: ["raw", "confirmed"], description: "raw：生ログ（既定） / confirmed：各ラベルの最新の確定版" },
+        occurred_range: occurredRange,
+        before: { type: "string", description: "この seq より前を探す（続きを探す時に next_before を渡す）" },
+        limit: { type: "integer", minimum: 1, maximum: 100, description: "既定 20" },
+      },
+      required: ["query"],
+    },
+    annotations: { title: "記録を探す", readOnlyHint: true, openWorldHint: false },
+    run: search,
   },
   {
     name: "read_blob",
@@ -131,12 +180,12 @@ export const TOOLS: ToolDef[] = [
     name: "confirm",
     title: "確定版を登録する",
     description:
-      "UTC 範囲の確定版（整形・マスク・ヘディング整理済み）を、ラベル付きで登録する。messages は範囲内の生ログと一対一（すべての seq を一度ずつ、昇順）でなければならず、ずれていれば seq_mismatch で足りない seq と余分な seq を返す。公開に適さない発話は消さず、本文を置換文に差し替える。同じラベルで登録し直すと新しい版になり、古い版も残る。",
+      "UTC 範囲の確定版（整形・マスク・ヘディング整理済み）を、ラベル付きで登録する。範囲は話した時刻（occurred_at、ない古い投稿は届いた時刻）で切る。messages は、範囲内でいま届いている生ログと一対一（すべての seq を一度ずつ、昇順）でなければならず、ずれていれば seq_mismatch で足りない seq と余分な seq を返す。確定した時点の板の最新 seq を head_seq として記録し、それより後に届いたその範囲の投稿は、read_confirmed の late_count で分かる。その日の要点まとめ（summary）と、その時点の全体メモリ（global_memory）を一緒に置ける。公開に適さない発話は消さず、本文を置換文に差し替える。同じラベルで登録し直すと新しい版になり、古い版も残る。",
     inputSchema: {
       type: "object",
       properties: {
         label: { type: "string", description: "1〜64 字。例：2026-12-11。サーバーは解釈しない" },
-        range,
+        range: timeRange("確定する範囲。話した時刻（occurred_at、ない古い投稿は届いた時刻）で切る"),
         messages: {
           type: "array",
           items: {
@@ -167,6 +216,11 @@ export const TOOLS: ToolDef[] = [
           },
         },
         note: { type: "string", description: "任意。確定処理のメモ" },
+        summary: { type: "string", description: "任意。その日の要点まとめ（Markdown、8,000 字まで）。確定版の一覧にも載る" },
+        global_memory: {
+          type: "string",
+          description: "任意。この時点の全体メモリ（Markdown、100,000 字まで）。範囲の終わりが一番新しい確定版の全体メモリが、今の全体メモリになる",
+        },
       },
       required: ["label", "range", "messages"],
     },
@@ -177,7 +231,7 @@ export const TOOLS: ToolDef[] = [
     name: "read_confirmed",
     title: "確定版を読む",
     description:
-      "確定版を読む。label を省くと確定版の一覧（ラベル、範囲、版、登録者、登録時刻）を新しい順に返す。version を省くと最新版。",
+      "確定版を読む。label を省くと確定版の一覧（ラベル、範囲、版、登録者、登録時刻、要点まとめ、確定後に届いた件数 late_count）を登録の新しい順に返し、今の全体メモリが載っている版（current_global_memory）も示す。label を指定するとその版（version を省くと最新版）を、要点まとめ（summary）・全体メモリ（global_memory）と一緒に返す。detail: meta ならメッセージを返さない。",
     inputSchema: {
       type: "object",
       properties: {
@@ -185,7 +239,11 @@ export const TOOLS: ToolDef[] = [
         version: { type: "integer", minimum: 1 },
         cursor: { type: "string", description: "この seq より後を読む（既定 0）" },
         limit: { type: "integer", minimum: 1, maximum: 500, description: "既定 200（一覧は 100）" },
-        detail,
+        detail: {
+          ...detail,
+          enum: [...detail.enum, "meta"],
+          description: detail.description + " / meta：要点まとめ・全体メモリなどの見出し情報だけを返し、メッセージは返さない",
+        },
       },
     },
     annotations: { title: "確定版を読む", readOnlyHint: true, openWorldHint: false },

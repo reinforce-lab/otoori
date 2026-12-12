@@ -158,7 +158,7 @@ describe("案 C：OAuth 2.1（仕様書 9.3 節）", () => {
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
       });
     expect((await mcp("ping")).status).toBe(200);
-    const r = (await (await mcp("tools/call", { name: "append", arguments: { messages: [{ speaker: "agent", body: "チャットから" }] } })).json()) as any;
+    const r = (await (await mcp("tools/call", { name: "append", arguments: { messages: [{ speaker: "agent", body: "チャットから", occurred_at: new Date().toISOString() }], venue: "Duet / テスト" } })).json()) as any;
     expect(r.result.isError).toBeFalsy();
     const seq = r.result.structuredContent.last_seq;
 

@@ -1,8 +1,8 @@
-// 素の HTTP の窓口（仕様書 5.3 節）。トークン・入出力・検証は MCP と同じで、同じ関数を呼ぶ。
+// 素の HTTP の窓口（仕様書 5.3 節）。トークン・入出力・検証は MCP と同じで、同じ関数を呼ぶ。全文検索だけは置かない。
 import { resolveAgent } from "./auth";
 import type { Env } from "./env";
 import { OtooriError } from "./errors";
-import { append, confirm, read, readBlob, readConfirmed } from "./store";
+import { append, confirm, peek, read, readBlob, readConfirmed } from "./store";
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json; charset=utf-8" } });
@@ -24,6 +24,9 @@ function readQuery(url: URL): Record<string, unknown> {
     if (v !== null) q[k] = v;
   }
   if (p.has("from") || p.has("to")) q.range = { from: p.get("from") ?? undefined, to: p.get("to") ?? undefined };
+  if (p.has("occurred_from") || p.has("occurred_to")) {
+    q.occurred_range = { from: p.get("occurred_from") ?? undefined, to: p.get("occurred_to") ?? undefined };
+  }
   return q;
 }
 
@@ -34,6 +37,11 @@ export async function handleApi(request: Request, env: Env, url: URL): Promise<R
     const method = request.method;
     if (path === "/api/append" && method === "POST") return json(await append(env, agent, await jsonBody(request)));
     if (path === "/api/read" && method === "GET") return json(await read(env, agent, readQuery(url)));
+    if (path === "/api/peek" && method === "GET") {
+      const since = url.searchParams.get("since");
+      return json(await peek(env, agent, since === null ? {} : { since }));
+    }
+    // 全文検索（search）は MCP にだけ置く（Issue #2 の決定）
     if (path === "/api/confirm" && method === "POST") return json(await confirm(env, agent, await jsonBody(request)));
     if (path === "/api/confirmed" && method === "GET") {
       const q: Record<string, unknown> = {};

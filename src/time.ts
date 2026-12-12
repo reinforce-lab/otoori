@@ -40,15 +40,15 @@ export interface UtcRange {
   to: string;
 }
 
-export function toRange(value: unknown): UtcRange {
+export function toRange(value: unknown, field = "range"): UtcRange {
   if (!value || typeof value !== "object") {
-    throw invalid("invalid_range", "range は { from, to } で指定してください");
+    throw invalid("invalid_range", `${field} は { from, to } で指定してください`);
   }
   const r = value as Record<string, unknown>;
-  const from = toUtc(r.from, "range.from");
-  const to = toUtc(r.to, "range.to");
+  const from = toUtc(r.from, `${field}.from`);
+  const to = toUtc(r.to, `${field}.to`);
   if (from >= to) {
-    throw invalid("invalid_range", "range.from は range.to より前にしてください", { from, to });
+    throw invalid("invalid_range", `${field}.from は ${field}.to より前にしてください`, { from, to });
   }
   return { from, to };
 }

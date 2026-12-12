@@ -5,7 +5,18 @@ import { checkViewAccess } from "./access";
 import { isImageType } from "./blobs";
 import type { Env } from "./env";
 import { OtooriError } from "./errors";
-import { blobsForMessages, getBlobBytes, getHead, listConfirmed, readConfirmed, type BlobRef, type ConfirmedReadResult, type MessageOut, type MessageRow } from "./store";
+import {
+  blobsForMessages,
+  getBlobBytes,
+  getHead,
+  listConfirmed,
+  readConfirmed,
+  TIME_EXPR,
+  type BlobRef,
+  type ConfirmedReadResult,
+  type MessageOut,
+  type MessageRow,
+} from "./store";
 import { escapeHtml } from "./util";
 import { VIEW_CSS, VIEW_JS } from "./view-assets";
 
@@ -59,8 +70,11 @@ function html(body: string, status = 200, extra: Record<string, string> = {}) {
   });
 }
 
-function page(title: string, main: string, opts: { live?: boolean; lastSeq?: number } = {}) {
-  const attrs = opts.live ? ` data-live="1" data-last-seq="${opts.lastSeq ?? 0}"` : "";
+type Mode = "single" | "columns";
+
+function page(title: string, main: string, opts: { live?: boolean; lastSeq?: number; mode?: Mode } = {}) {
+  let attrs = opts.live ? ` data-live="1" data-last-seq="${opts.lastSeq ?? 0}"` : "";
+  if (opts.mode) attrs += ` data-mode="${opts.mode}"${opts.mode === "columns" ? ' class="wide"' : ""}`;
   return `<!doctype html>
 <html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(title)}</title><link rel="stylesheet" href="/view/assets/app.css"></head>
@@ -113,16 +127,30 @@ function blobIcons(blobs: BlobRef[]) {
   return `<ul class="blobs">${items}</ul>`;
 }
 
-export function renderMessage(m: MessageOut, names: Map<string, string>) {
+/** 届いた時刻が話した時刻からこれ以上離れていたら、届いた時刻も添える */
+const LATE_NOTE_MS = 5 * 60_000;
+
+/** 列に分けるモードで使う、その発言の会話の名前。venue がない古い投稿は投稿したエージェントの名前 */
+export function venueLabel(m: { venue?: string; posted_by: string }, names: Map<string, string>) {
+  return m.venue ?? names.get(m.posted_by) ?? m.posted_by;
+}
+
+export function renderMessage(m: MessageOut, names: Map<string, string>, mode: Mode = "single") {
   const heading = m.heading ? `<div class="heading">${escapeHtml(m.heading)}</div>` : "";
-  const time = `<time datetime="${escapeHtml(m.received_at)}">${escapeHtml(m.received_at)}</time>`;
-  const occurred = m.occurred_at
-    ? ` <span class="occurred" title="発話の時刻">（発話 <time datetime="${escapeHtml(m.occurred_at)}">${escapeHtml(m.occurred_at)}</time>）</span>`
-    : "";
+  // 表示と並びの基準は話した時刻（なければ届いた時刻）
+  const t = m.occurred_at ?? m.received_at;
+  const time = `<time class="t-main" datetime="${escapeHtml(t)}" title="${m.occurred_at ? "話した時刻" : "届いた時刻"}">${escapeHtml(t)}</time>`;
+  const late =
+    m.occurred_at && Math.abs(Date.parse(m.received_at) - Date.parse(m.occurred_at)) >= LATE_NOTE_MS
+      ? ` <span class="occurred" title="届いた時刻">（届いた <time datetime="${escapeHtml(m.received_at)}">${escapeHtml(m.received_at)}</time>）</span>`
+      : "";
+  const venue = venueLabel(m, names);
+  const venueTag = m.venue ? ` <span class="venue">${escapeHtml(m.venue)}</span>` : "";
   const redactions = m.redactions ? ` <span class="redactions">差し替え ${m.redactions} か所</span>` : "";
   // 見た目はチャットの吹き出し：話者名と時刻を上に置き、見出しラベル・本文・添付を吹き出しに入れる
-  return `<article class="msg speaker-${escapeHtml(m.speaker)}" id="m${m.seq}" data-seq="${m.seq}">
-<div class="meta"><span class="who">${speakerLabel(m, names)}</span> ${time}${occurred}${redactions} <a class="seq" href="/view?before=${m.seq + 1}#m${m.seq}">#${m.seq}</a></div>
+  const modeParam = mode === "columns" ? "&amp;mode=columns" : "";
+  return `<article class="msg speaker-${escapeHtml(m.speaker)}" id="m${m.seq}" data-seq="${m.seq}" data-t="${escapeHtml(t)}" data-venue="${escapeHtml(venue)}">
+<div class="meta"><span class="who">${speakerLabel(m, names)}</span>${venueTag} ${time}${late}${redactions} <a class="seq" href="/view?at=${m.seq}${modeParam}#m${m.seq}">#${m.seq}</a></div>
 <div class="bubble">${heading}<div class="body md">${renderMarkdown(m.body ?? "")}</div>
 ${blobIcons(m.blobs)}</div>
 </article>`;
@@ -133,64 +161,131 @@ async function agentNames(env: Env): Promise<Map<string, string>> {
   return new Map(results.map((r) => [r.id, r.display_name]));
 }
 
-async function loadRaw(env: Env, where: string, params: unknown[], order: "ASC" | "DESC", limit: number): Promise<MessageOut[]> {
+function rowToOut(r: MessageRow, blobs: Map<number, BlobRef[]>): MessageOut {
+  const out: MessageOut = {
+    seq: r.seq,
+    posted_by: r.posted_by,
+    received_at: r.received_at,
+    speaker: r.speaker,
+    body: r.body,
+    blobs: blobs.get(r.seq) ?? [],
+  };
+  if (r.occurred_at) out.occurred_at = r.occurred_at;
+  if (r.venue) out.venue = r.venue;
+  if (r.heading) out.heading = r.heading;
+  return out;
+}
+
+const RAW_COLS = `m.seq, m.posted_by, m.received_at, m.occurred_at, m.venue, m.speaker, m.heading, m.body, ${TIME_EXPR} AS t`;
+
+/**
+ * 話した時刻（なければ届いた時刻）、同じなら seq の順で読む。遅れて届いた投稿は、時刻の位置に入る。
+ * order が DESC の時は新しい方から limit 件を取り、古い順に並べ直して返す
+ */
+async function loadByTime(env: Env, where: string, params: unknown[], order: "ASC" | "DESC", limit: number): Promise<MessageOut[]> {
   const { results } = await env.DB.prepare(
-    `SELECT seq, posted_by, received_at, occurred_at, speaker, heading, body FROM messages ${where} ORDER BY seq ${order} LIMIT ?`,
+    `SELECT ${RAW_COLS} FROM messages m ${where} ORDER BY t ${order}, m.seq ${order} LIMIT ?`,
   )
     .bind(...params, limit)
-    .all<MessageRow>();
+    .all<MessageRow & { t: string }>();
   const rows = order === "DESC" ? results.reverse() : results;
   const blobs = await blobsForMessages(
     env,
     rows.map((r) => r.seq),
   );
-  return rows.map((r) => {
-    const out: MessageOut = {
-      seq: r.seq,
-      posted_by: r.posted_by,
-      received_at: r.received_at,
-      speaker: r.speaker,
-      body: r.body,
-      blobs: blobs.get(r.seq) ?? [],
-    };
-    if (r.occurred_at) out.occurred_at = r.occurred_at;
-    if (r.heading) out.heading = r.heading;
-    return out;
-  });
+  return rows.map((r) => rowToOut(r, blobs));
 }
+
+/** 届いた順（seq）で読む。自動更新の断片用 */
+async function loadBySeq(env: Env, since: number, limit: number): Promise<MessageOut[]> {
+  const { results } = await env.DB.prepare(`SELECT ${RAW_COLS} FROM messages m WHERE m.seq > ? ORDER BY m.seq LIMIT ?`)
+    .bind(since, limit)
+    .all<MessageRow>();
+  const blobs = await blobsForMessages(
+    env,
+    results.map((r) => r.seq),
+  );
+  return results.map((r) => rowToOut(r, blobs));
+}
+
+const timeOf = (m: MessageOut) => m.occurred_at ?? m.received_at;
+const byTime = (a: MessageOut, b: MessageOut) => (timeOf(a) < timeOf(b) ? -1 : timeOf(a) > timeOf(b) ? 1 : a.seq - b.seq);
 
 // ---------------------------------------------------------------- 画面
 
+function modeOf(url: URL): Mode {
+  return url.searchParams.get("mode") === "columns" ? "columns" : "single";
+}
+
+function modeSwitch(mode: Mode, at: number | null) {
+  const atParam = at ? `at=${at}&amp;` : "";
+  const link = (m: Mode, label: string) =>
+    m === mode
+      ? `<strong aria-current="page">${label}</strong>`
+      : `<a href="/view?${atParam}mode=${m}${at ? `#m${at}` : ""}">${label}</a>`;
+  return `<nav class="modes" aria-label="表示">${link("single", "一本の流れ")}<span aria-hidden="true">・</span>${link("columns", "会話ごとの列")}</nav>`;
+}
+
+async function anchorOf(env: Env, url: URL): Promise<{ seq: number; t: string } | null> {
+  const at = url.searchParams.get("at");
+  const before = url.searchParams.get("before");
+  let row: { seq: number; t: string } | null = null;
+  if (at && /^\d{1,15}$/.test(at)) {
+    row = await env.DB.prepare(`SELECT m.seq, ${TIME_EXPR} AS t FROM messages m WHERE m.seq = ?`).bind(Number(at)).first();
+  } else if (before && /^\d{1,15}$/.test(before)) {
+    // 前の版のリンク（?before=N は「seq が N より前」）。N の直前の投稿を基準にする
+    row = await env.DB.prepare(
+      `SELECT m.seq, ${TIME_EXPR} AS t FROM messages m WHERE m.seq = (SELECT max(seq) FROM messages WHERE seq < ?)`,
+    )
+      .bind(Number(before))
+      .first();
+  }
+  return row ?? null;
+}
+
 async function flowPage(env: Env, url: URL) {
-  const beforeParam = url.searchParams.get("before");
-  const before = beforeParam && /^\d{1,15}$/.test(beforeParam) ? Number(beforeParam) : null;
+  const mode = modeOf(url);
+  const anchored = url.searchParams.has("at") || url.searchParams.has("before");
+  const anchor = anchored ? await anchorOf(env, url) : null;
   const names = await agentNames(env);
   const head = await getHead(env);
-  const msgs = before
-    ? await loadRaw(env, "WHERE seq < ?", [before], "DESC", PAGE_SIZE)
-    : await loadRaw(env, "", [], "DESC", PAGE_SIZE);
-  const first = msgs[0]?.seq;
-  const older =
-    first && first > 1
-      ? (await env.DB.prepare("SELECT 1 AS x FROM messages WHERE seq < ? LIMIT 1").bind(first).first())
-        ? `<a class="older" href="/view?before=${first}">それより前を読む</a>`
-        : ""
-      : "";
-  const newer = before ? `<a class="newer" href="/view">最新の流れへ</a>` : "";
-  const empty = msgs.length ? "" : `<p class="empty">まだ書き込みはありません。</p>`;
-  const list = msgs.map((m) => renderMessage(m, names)).join("\n");
-  const main = `${older}<section id="flow" class="flow">${list}</section>${empty}${newer}`;
-  const live = !before;
-  return html(page("お通り", main, { live, lastSeq: live ? head : 0 }));
+  // 基準の投稿（それ自身を含む）から、時刻をさかのぼって PAGE_SIZE 件
+  const msgs = anchor
+    ? await loadByTime(env, `WHERE ${TIME_EXPR} < ? OR (${TIME_EXPR} = ? AND m.seq <= ?)`, [anchor.t, anchor.t, anchor.seq], "DESC", PAGE_SIZE)
+    : anchored
+      ? []
+      : await loadByTime(env, "", [], "DESC", PAGE_SIZE);
+  const first = msgs[0];
+  let older = "";
+  if (first) {
+    const prev = await env.DB.prepare(
+      `SELECT m.seq FROM messages m WHERE ${TIME_EXPR} < ? OR (${TIME_EXPR} = ? AND m.seq < ?) ORDER BY ${TIME_EXPR} DESC, m.seq DESC LIMIT 1`,
+    )
+      .bind(timeOf(first), timeOf(first), first.seq)
+      .first<{ seq: number }>();
+    const modeParam = mode === "columns" ? "&amp;mode=columns" : "";
+    if (prev) older = `<a class="older" href="/view?at=${prev.seq}${modeParam}#m${prev.seq}">それより前を読む</a>`;
+  }
+  const newer = anchored ? `<a class="newer" href="/view${mode === "columns" ? "?mode=columns" : ""}">最新の流れへ</a>` : "";
+  const empty = msgs.length ? "" : `<p class="empty">${anchored ? "その投稿は見つかりません。" : "まだ書き込みはありません。"}</p>`;
+  const list = msgs.map((m) => renderMessage(m, names, mode)).join("\n");
+  const venues = mode === "columns" ? `<div id="venues" class="venue-head" aria-hidden="true"></div>` : "";
+  const main = `${modeSwitch(mode, anchor?.seq ?? null)}${older}${venues}<section id="flow" class="flow${
+    mode === "columns" ? " columns" : ""
+  }">${list}</section>${empty}${newer}`;
+  const live = !anchored;
+  return html(page("お通り", main, { live, lastSeq: live ? head : 0, mode }));
 }
 
 async function fragment(env: Env, url: URL) {
   const since = url.searchParams.get("since") ?? "";
   if (!/^\d{1,15}$/.test(since)) return html("", 400);
+  const mode = modeOf(url);
   const names = await agentNames(env);
-  const msgs = await loadRaw(env, "WHERE seq > ?", [Number(since)], "ASC", FRAGMENT_MAX);
+  // 届いた順（seq）で取り、置き場所（時刻の順）はページの JavaScript が決める
+  const msgs = await loadBySeq(env, Number(since), FRAGMENT_MAX);
   const last = msgs.length ? msgs[msgs.length - 1].seq : Number(since);
-  return html(msgs.map((m) => renderMessage(m, names)).join("\n"), 200, {
+  return html(msgs.map((m) => renderMessage(m, names, mode)).join("\n"), 200, {
     "X-Otoori-Last-Seq": String(last),
     "X-Otoori-Has-More": msgs.length === FRAGMENT_MAX ? "1" : "0",
   });
@@ -199,11 +294,13 @@ async function fragment(env: Env, url: URL) {
 async function confirmedListPage(env: Env) {
   const { confirmed } = await listConfirmed(env, 500);
   const rows = confirmed
-    .map(
-      (c) => `<tr><td><a href="/view/confirmed/${encodeURIComponent(c.label)}?version=${c.version}">${escapeHtml(c.label)}</a></td>
+    .map((c) => {
+      const late = c.late_count ? ` <span class="late" title="確定後に届いた、この範囲の投稿">後から ${c.late_count} 件</span>` : "";
+      const summary = c.summary ? `<tr class="summary-row"><td colspan="6"><div class="md summary">${renderMarkdown(c.summary)}</div></td></tr>` : "";
+      return `<tr><td><a href="/view/confirmed/${encodeURIComponent(c.label)}?version=${c.version}">${escapeHtml(c.label)}</a></td>
 <td>第${c.version}版</td><td><time datetime="${c.range.from}">${c.range.from}</time> 〜 <time datetime="${c.range.to}">${c.range.to}</time></td>
-<td>${c.message_count} 件</td><td>${escapeHtml(c.registered_by)}</td><td><time datetime="${c.registered_at}">${c.registered_at}</time></td></tr>`,
-    )
+<td>${c.message_count} 件${late}</td><td>${escapeHtml(c.registered_by)}</td><td><time datetime="${c.registered_at}">${c.registered_at}</time></td></tr>${summary}`;
+    })
     .join("");
   const main = confirmed.length
     ? `<h1>確定版</h1><table class="confirmed"><thead><tr><th>ラベル</th><th>版</th><th>範囲</th><th>件数</th><th>登録者</th><th>登録時刻</th></tr></thead><tbody>${rows}</tbody></table>`
@@ -236,9 +333,14 @@ async function confirmedPage(env: Env, label: string, url: URL) {
       ? `<a class="older" href="/view/confirmed/${encodeURIComponent(r.label)}?version=${r.version}&cursor=${r.next_cursor}">続きを読む</a>`
       : "";
     const note = r.note ? `<p class="note">${escapeHtml(r.note)}</p>` : "";
+    const summary = r.summary ? `<section class="md summary"><h2>その日の要点</h2>${renderMarkdown(r.summary)}</section>` : "";
+    const memory = r.global_memory
+      ? `<details class="global-memory"><summary>この時点の全体メモリ</summary><div class="md doc">${renderMarkdown(r.global_memory)}</div></details>`
+      : "";
+    const late = r.late_count ? `<p class="late">確定後に、この範囲の投稿が ${r.late_count} 件届いています（流れのページで読めます）。</p>` : "";
     const main = `<h1>確定版 ${escapeHtml(r.label)}（第${r.version}版）</h1>
 <p class="range"><time datetime="${r.range.from}">${r.range.from}</time> 〜 <time datetime="${r.range.to}">${r.range.to}</time> ・ ${r.message_count} 件 ・ 登録 ${escapeHtml(r.registered_by)}</p>
-${versions}${note}<section id="flow" class="flow">${r.messages.map((m) => renderMessage(m, names)).join("\n")}</section>${more}`;
+${versions}${note}${late}${summary}${memory}<section id="flow" class="flow">${[...r.messages].sort(byTime).map((m) => renderMessage(m, names)).join("\n")}</section>${more}`;
     return html(page(`確定版 ${r.label} — お通り`, main));
   } catch (e) {
     if (e instanceof OtooriError) return html(page("見つかりません — お通り", `<p class="empty">${escapeHtml(e.message)}</p>`), e.status);

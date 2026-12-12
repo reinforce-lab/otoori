@@ -92,6 +92,28 @@ img.full { max-width: 100%; }
 table.confirmed { border-collapse: collapse; width: 100%; font-size: .9em; }
 table.confirmed th, table.confirmed td { border-bottom: 1px solid var(--line); padding: .35em .5em; text-align: left; vertical-align: top; }
 
+/* 表示モードの切り替え、venue の札、確定後に届いた分の印 */
+.modes { font-size: .85em; color: var(--muted); margin: 0 0 .8em; display: flex; gap: .4em; align-items: baseline; }
+.modes strong { color: var(--fg); }
+.meta .venue { font-weight: 400; color: var(--muted); border: 1px solid var(--line); border-radius: 6px; padding: 0 .4em; margin-left: .3em; }
+.late { color: #b4572e; font-size: .9em; }
+.summary { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: .2em 1em; margin: .6em 0 1em; }
+.summary h2 { font-size: 1em; margin: .6em 0 .2em; }
+tr.summary-row td { border-bottom: 1px solid var(--line); }
+tr.summary-row .summary { margin: 0 0 .4em; font-size: .92em; }
+details.global-memory { margin: 0 0 1em; }
+details.global-memory summary { cursor: pointer; color: var(--muted); }
+
+/* 会話ごとの列：列の割り当てと行は JavaScript が決める。一件ごとに一行（空いた時間は詰まる） */
+body.wide main { max-width: none; }
+.venue-head { display: grid; gap: 0 1em; position: sticky; top: 2.6em; z-index: 1; background: var(--bg);
+  border-bottom: 1px solid var(--line); padding: .3em 0; margin-bottom: .5em; font-size: .8em; font-weight: 600; color: var(--muted); }
+.venue-head > div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flow.columns { display: grid; gap: .6em 1em; align-items: start; }
+.flow.columns .msg { max-width: 100%; justify-self: start; align-self: start; }
+.flow.columns .msg.speaker-human { justify-self: end; }
+.flow.columns .meta .venue { display: none; }
+
 @media (max-width: 600px) {
   main { padding: .75em .6em; }
   .msg { max-width: 94%; }
@@ -109,30 +131,35 @@ export const VIEW_JS = `(() => {
   const fullFmt = new Intl.DateTimeFormat(undefined, { dateStyle: "full", timeStyle: "long" });
   const dayKey = (d) => d.getFullYear() + "-" + d.getMonth() + "-" + d.getDate();
 
-  // 時刻をブラウザのタイムゾーンで出す。流れの中では日付が変わる所に区切り線を引く
+  // 時刻をブラウザのタイムゾーンで出す
   function localizeTimes(root) {
     for (const t of root.querySelectorAll("time[datetime]")) {
       if (t.dataset.done) continue;
       const d = new Date(t.getAttribute("datetime"));
       if (isNaN(d)) continue;
-      t.title = fullFmt.format(d);
+      t.title = (t.title ? t.title + "：" : "") + fullFmt.format(d);
       t.textContent = t.closest(".meta") ? timeFmt.format(d) : dayFmt.format(d) + " " + timeFmt.format(d);
       t.dataset.done = "1";
     }
   }
 
-  function dateOf(msg) {
-    const t = msg.querySelector(".meta time[datetime]");
-    return t ? new Date(t.getAttribute("datetime")) : null;
+  // 並びの基準：話した時刻（なければ届いた時刻）、同じなら seq
+  function keyOf(msg) {
+    return [msg.dataset.t || "", Number(msg.dataset.seq || "0")];
+  }
+  function before(a, b) {
+    const [ta, sa] = keyOf(a), [tb, sb] = keyOf(b);
+    return ta < tb || (ta === tb && sa < sb);
   }
 
+  // 日付が変わる所に区切り線を引く。差し込みで順番が変わるので、毎回引き直す
   function addDaySeparators(flow) {
+    for (const el of Array.from(flow.querySelectorAll(":scope > .day"))) el.remove();
     let prev = null;
     for (const el of Array.from(flow.children)) {
-      if (el.classList.contains("day")) { prev = el.dataset.day; continue; }
       if (!el.classList.contains("msg")) continue;
-      const d = dateOf(el);
-      if (!d) continue;
+      const d = new Date(el.dataset.t);
+      if (isNaN(d)) continue;
       const key = dayKey(d);
       if (key !== prev) {
         const sep = document.createElement("div");
@@ -142,6 +169,46 @@ export const VIEW_JS = `(() => {
         flow.insertBefore(sep, el);
         prev = key;
       }
+    }
+  }
+
+  // 遅れて届いた投稿は、時刻の位置に差し込む
+  function insertSorted(flow, el) {
+    const seq = el.dataset.seq;
+    if (seq && document.getElementById("m" + seq)) return false;
+    const msgs = flow.querySelectorAll(":scope > .msg");
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      if (!before(el, msgs[i])) { msgs[i].after(el); return true; }
+    }
+    flow.prepend(el);
+    return true;
+  }
+
+  // 会話ごとの列：venue ごとに列を分け、共通の縦の並びに置く。時間の目盛りには合わせず、
+  // 一件ごとに一行を使う（何も話していない時間は詰まる）。日付の区切りは全部の列にまたがる
+  function layoutColumns(flow) {
+    if (!flow.classList.contains("columns")) return;
+    const venues = [];
+    for (const el of flow.querySelectorAll(":scope > .msg")) {
+      const v = el.dataset.venue || "";
+      if (!venues.includes(v)) venues.push(v);
+    }
+    const tmpl = "repeat(" + Math.max(venues.length, 1) + ", minmax(0, 1fr))";
+    flow.style.gridTemplateColumns = tmpl;
+    const head = document.getElementById("venues");
+    if (head) {
+      head.style.gridTemplateColumns = tmpl;
+      head.replaceChildren(...venues.map((v) => {
+        const d = document.createElement("div");
+        d.textContent = v;
+        return d;
+      }));
+    }
+    let row = 0;
+    for (const el of Array.from(flow.children)) {
+      row++;
+      el.style.gridRow = String(row);
+      el.style.gridColumn = el.classList.contains("msg") ? String(venues.indexOf(el.dataset.venue || "") + 1) : "1 / -1";
     }
   }
 
@@ -173,13 +240,20 @@ export const VIEW_JS = `(() => {
     setupCollapse(root);
   }
 
+  function relayout(flow) {
+    addDaySeparators(flow);
+    layoutColumns(flow);
+  }
+
   const flow = document.getElementById("flow");
   prepare(document);
-  if (flow) addDaySeparators(flow);
+  if (flow) relayout(flow);
+  if (location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView({ block: "center" });
 
-  // 新着の自動追加（最新の流れのページだけ）。5 秒おきに最新の seq を確かめ、増えていれば断片を取って下に足す
+  // 新着の自動追加（最新の流れのページだけ）。5 秒おきに最新の seq を確かめ、増えていれば断片を取って時刻の位置に入れる
   const live = document.body.dataset.live === "1";
   if (!live || !flow) return;
+  const mode = document.body.dataset.mode === "columns" ? "&mode=columns" : "";
   let lastSeq = Number(document.body.dataset.lastSeq || "0");
   let busy = false;
 
@@ -190,20 +264,23 @@ export const VIEW_JS = `(() => {
       const head = await fetch("/view/head", { cache: "no-store", credentials: "same-origin" }).then((r) => r.ok ? r.json() : null);
       if (!head || head.head_seq <= lastSeq) return;
       for (let i = 0; i < 20; i++) {
-        const res = await fetch("/view/fragment?since=" + lastSeq, { cache: "no-store", credentials: "same-origin" });
+        const res = await fetch("/view/fragment?since=" + lastSeq + mode, { cache: "no-store", credentials: "same-origin" });
         if (!res.ok) return;
         const html = await res.text();
         const nearBottom = window.innerHeight + window.scrollY >= document.body.scrollHeight - 120;
         const tpl = document.createElement("template");
         tpl.innerHTML = html;
-        for (const el of tpl.content.querySelectorAll(".msg")) el.classList.add("is-new");
-        const added = Array.from(tpl.content.children);
-        flow.append(...added);
+        const added = [];
+        for (const el of Array.from(tpl.content.querySelectorAll(".msg"))) {
+          el.classList.add("is-new");
+          if (insertSorted(flow, el)) added.push(el);
+        }
         for (const el of added) prepare(el);
-        addDaySeparators(flow);
+        relayout(flow);
         document.querySelector(".empty")?.remove();
         lastSeq = Number(res.headers.get("X-Otoori-Last-Seq") || lastSeq);
-        if (nearBottom && added.length) added[added.length - 1].scrollIntoView({ block: "end", behavior: "smooth" });
+        const last = flow.querySelector(":scope > .msg:last-of-type");
+        if (nearBottom && added.includes(last)) last.scrollIntoView({ block: "end", behavior: "smooth" });
         if (res.headers.get("X-Otoori-Has-More") !== "1") break;
       }
     } catch (_) {
