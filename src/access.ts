@@ -44,7 +44,7 @@ function b64urlJson(s: string): Record<string, unknown> {
 /** RS256 の Access JWT を検証する。通れば payload、通らなければ null */
 export async function verifyAccessJwt(
   token: string,
-  opts: { teamDomain: string; aud: string; fetchCerts?: FetchCerts; now?: number },
+  opts: { teamDomain: string; aud: string | string[]; fetchCerts?: FetchCerts; now?: number },
 ): Promise<Record<string, unknown> | null> {
   const parts = token.split(".");
   if (parts.length !== 3) return null;
@@ -78,7 +78,8 @@ export async function verifyAccessJwt(
   if (typeof payload.exp !== "number" || payload.exp < now) return null;
   if (typeof payload.nbf === "number" && payload.nbf > now + 60) return null;
   const aud = payload.aud;
-  const audOk = Array.isArray(aud) ? aud.includes(opts.aud) : aud === opts.aud;
+  const wanted = (Array.isArray(opts.aud) ? opts.aud : [opts.aud]).filter((a) => a);
+  const audOk = wanted.some((w) => (Array.isArray(aud) ? aud.includes(w) : aud === w));
   if (!audOk) return null;
   if (payload.iss !== `https://${opts.teamDomain}`) return null;
   return payload;
@@ -86,27 +87,46 @@ export async function verifyAccessJwt(
 
 export type ViewGate = { ok: true } | { ok: false; status: number; message: string };
 
-/** 閲覧ページに入れてよいかを決める。設定が足りない時は閉じる側に倒す */
-export async function checkViewAccess(request: Request, env: Env): Promise<ViewGate> {
+/**
+ * Cloudflare Access を通ってきたリクエストかを確かめ、通れば JWT の email を返す。
+ * VIEW_AUTH=none（ローカル開発とテスト専用）の時は検証せず、email は返さない。
+ * 設定が足りない時は閉じる側に倒す。閲覧ページ（7.4 節）と OAuth の同意画面（9.3 節）で共用する。
+ */
+export async function identifyAccessUser(
+  request: Request,
+  env: Env,
+  fetchCerts?: FetchCerts,
+): Promise<{ ok: true; email?: string; verified: boolean } | { ok: false; status: number; message: string }> {
   const mode = (env.VIEW_AUTH ?? "access").trim();
-  if (mode === "none") return { ok: true };
+  if (mode === "none") return { ok: true, verified: false };
   if (mode !== "access") return { ok: false, status: 500, message: "VIEW_AUTH の値が正しくありません（access か none）" };
   const teamDomain = env.ACCESS_TEAM_DOMAIN?.trim().replace(/^https?:\/\//, "").replace(/\/+$/, "");
-  const aud = env.ACCESS_AUD?.trim();
-  if (!teamDomain || !aud) {
+  const aud = (env.ACCESS_AUD ?? "").split(",").map((a) => a.trim()).filter((a) => a);
+  if (!teamDomain || !aud.length) {
     return {
       ok: false,
       status: 503,
-      message: "閲覧ページは閉じています。Cloudflare Access を設定し、ACCESS_TEAM_DOMAIN と ACCESS_AUD を Secret に入れてください。",
+      message: "閉じています。Cloudflare Access を設定し、ACCESS_TEAM_DOMAIN と ACCESS_AUD を Secret に入れてください。",
     };
   }
   const token = request.headers.get("Cf-Access-Jwt-Assertion");
   if (!token) return { ok: false, status: 403, message: "Cloudflare Access を通っていないリクエストです" };
+  let payload: Record<string, unknown> | null;
   try {
-    const payload = await verifyAccessJwt(token, { teamDomain, aud });
-    if (!payload) return { ok: false, status: 403, message: "Cloudflare Access のトークンを確かめられませんでした" };
+    payload = await verifyAccessJwt(token, { teamDomain, aud, fetchCerts });
   } catch {
     return { ok: false, status: 503, message: "Cloudflare Access の公開鍵を取得できませんでした" };
+  }
+  if (!payload) return { ok: false, status: 403, message: "Cloudflare Access のトークンを確かめられませんでした" };
+  return { ok: true, verified: true, email: typeof payload.email === "string" ? payload.email : undefined };
+}
+
+/** 閲覧ページに入れてよいかを決める。設定が足りない時は閉じる側に倒す */
+export async function checkViewAccess(request: Request, env: Env): Promise<ViewGate> {
+  const r = await identifyAccessUser(request, env);
+  if (!r.ok) {
+    const message = r.status === 503 && r.message.startsWith("閉じています") ? "閲覧ページは" + r.message : r.message;
+    return { ok: false, status: r.status, message };
   }
   return { ok: true };
 }

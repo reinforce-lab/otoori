@@ -36,7 +36,11 @@ const json = (body: unknown, status = 200, headers: Record<string, string> = {})
     headers: { "Content-Type": "application/json; charset=utf-8", ...headers },
   });
 
-export async function handleMcp(request: Request, env: Env): Promise<Response> {
+/**
+ * MCP の入口。agent を渡された時（OAuth のアクセストークンで認証済み）はそのまま使い、
+ * 渡されない時はベアラートークン（案 A）から決める。
+ */
+export async function handleMcp(request: Request, env: Env, authenticated?: Agent): Promise<Response> {
   if (request.method !== "POST") {
     return new Response("Method Not Allowed: this server is stateless and does not open a stream", {
       status: 405,
@@ -51,7 +55,7 @@ export async function handleMcp(request: Request, env: Env): Promise<Response> {
 
   let agent: Agent;
   try {
-    agent = await resolveAgent(request, env);
+    agent = authenticated ?? (await resolveAgent(request, env));
   } catch (e) {
     if (e instanceof OtooriError && e.status === 401) {
       return json(rpcError(null, -32001, e.message), 401, { "WWW-Authenticate": 'Bearer realm="otoori"' });

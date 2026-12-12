@@ -9,7 +9,15 @@ export default defineConfig(async () => {
         remoteBindings: false,
         wrangler: { configPath: "./wrangler.jsonc" },
         miniflare: {
-          bindings: { TEST_MIGRATIONS: migrations, VIEW_AUTH: "none", RATE_LIMIT_PER_HOUR: "600" },
+          bindings: {
+            TEST_MIGRATIONS: migrations,
+            VIEW_AUTH: "none",
+            RATE_LIMIT_PER_HOUR: "600",
+            // 案 C（OAuth）を開いた状態で試す
+            PUBLIC_URL: "https://otoori.test",
+            OAUTH_OWNER_EMAIL: "author@example.com",
+          },
+          kvNamespaces: ["OAUTH_KV"],
         },
       }),
     ],
