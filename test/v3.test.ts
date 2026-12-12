@@ -282,6 +282,12 @@ describe("閲覧ページ：話した時刻の順、2つの表示モード", () 
     expect(html).toContain('datetime="2099-01-01T00:10:00.000Z"');
     expect(html).toContain("届いた");
     expect(html).toContain('class="modes"');
+    // 表示の切り替えはヘッダーの中にあり、今の表示に印が付く
+    const header = html.slice(html.indexOf('<header class="top">'), html.indexOf("</header>"));
+    expect(header).toContain('class="modes"');
+    expect(header).toMatch(/data-mode="single" aria-current="page"/);
+    expect(header).not.toMatch(/data-mode="columns" aria-current/);
+    expect(html).toContain('data-posted-by="');
     // 人の検索画面は作らない（SPEC 追記40）
     expect(html).not.toMatch(/<input|<form|type="search"/i);
   });
@@ -299,10 +305,13 @@ describe("閲覧ページ：話した時刻の順、2つの表示モード", () 
     expect(cols).toContain('class="flow columns"');
     expect(cols).toContain('id="venues"');
     expect(cols).toContain('data-mode="columns"');
+    expect(cols).toMatch(/data-mode="columns" aria-current="page"/);
     const at = await (await fetchWorker(`/view?at=${r.first_seq}`)).text();
     expect(at).toContain("COL-1");
     expect(at).not.toContain(">COL-2<");
     expect(at).not.toContain('data-live="1"');
+    // さかのぼったページの切り替えは、同じ投稿の位置を保つリンクになる
+    expect(at).toContain(`href="/view?at=${r.first_seq}&amp;mode=columns#m${r.first_seq}"`);
     const frag = await (await fetchWorker(`/view/fragment?since=${r.first_seq - 1}&mode=columns`)).text();
     expect(frag).toContain('data-t="2098-01-01T00:00:00.000Z"');
     expect(frag).toContain("mode=columns");
@@ -318,6 +327,8 @@ describe("閲覧ページ：話した時刻の順、2つの表示モード", () 
     expect(list).toContain("後から 1 件");
     const page = await (await fetchWorker("/view/confirmed/2006-03-01")).text();
     expect(page).toContain("その日の要点");
+    // 表示の切り替えは流れのページだけに出す
+    expect(page).not.toContain('class="modes"');
     expect(page).toContain("この時点の全体メモリ");
     expect(page).toContain("1 件届いています");
   });

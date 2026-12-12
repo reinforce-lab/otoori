@@ -72,14 +72,16 @@ function html(body: string, status = 200, extra: Record<string, string> = {}) {
 
 type Mode = "single" | "columns";
 
-function page(title: string, main: string, opts: { live?: boolean; lastSeq?: number; mode?: Mode } = {}) {
+function page(title: string, main: string, opts: { live?: boolean; lastSeq?: number; mode?: Mode; at?: number | null } = {}) {
   let attrs = opts.live ? ` data-live="1" data-last-seq="${opts.lastSeq ?? 0}"` : "";
   if (opts.mode) attrs += ` data-mode="${opts.mode}"${opts.mode === "columns" ? ' class="wide"' : ""}`;
+  // 表示の切り替えは流れのページだけ。ヘッダーの右端に置き、スクロールしても見える
+  const modes = opts.mode ? modeSwitch(opts.mode, opts.at ?? null) : "";
   return `<!doctype html>
 <html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(title)}</title><link rel="stylesheet" href="/view/assets/app.css"></head>
 <body${attrs}>
-<header class="top"><a class="brand" href="/view">お通り</a><nav><a href="/view">流れ</a><a href="/view/confirmed">確定版</a></nav></header>
+<header class="top"><a class="brand" href="/view">お通り</a><nav><a href="/view">流れ</a><a href="/view/confirmed">確定版</a></nav>${modes}</header>
 <main>${main}</main>
 <script src="/view/assets/app.js"></script>
 </body></html>`;
@@ -149,7 +151,7 @@ export function renderMessage(m: MessageOut, names: Map<string, string>, mode: M
   const redactions = m.redactions ? ` <span class="redactions">差し替え ${m.redactions} か所</span>` : "";
   // 見た目はチャットの吹き出し：話者名と時刻を上に置き、見出しラベル・本文・添付を吹き出しに入れる
   const modeParam = mode === "columns" ? "&amp;mode=columns" : "";
-  return `<article class="msg speaker-${escapeHtml(m.speaker)}" id="m${m.seq}" data-seq="${m.seq}" data-t="${escapeHtml(t)}" data-venue="${escapeHtml(venue)}">
+  return `<article class="msg speaker-${escapeHtml(m.speaker)}" id="m${m.seq}" data-seq="${m.seq}" data-t="${escapeHtml(t)}" data-venue="${escapeHtml(venue)}" data-posted-by="${escapeHtml(m.posted_by)}">
 <div class="meta"><span class="who">${speakerLabel(m, names)}</span>${venueTag} ${time}${late}${redactions} <a class="seq" href="/view?at=${m.seq}${modeParam}#m${m.seq}">#${m.seq}</a></div>
 <div class="bubble">${heading}<div class="body md">${renderMarkdown(m.body ?? "")}</div>
 ${blobIcons(m.blobs)}</div>
@@ -217,13 +219,21 @@ function modeOf(url: URL): Mode {
   return url.searchParams.get("mode") === "columns" ? "columns" : "single";
 }
 
+// 表示の切り替え。リンクのままでも動き、JavaScript があれば読み込み直さずにその場で切り替える
+const MODE_ICONS: Record<Mode, string> = {
+  single: `<rect x="6" y="1.5" width="4" height="13" rx="1.2" fill="currentColor"/>`,
+  columns: `<rect x="1" y="1.5" width="3.6" height="13" rx="1.2" fill="currentColor"/><rect x="6.2" y="1.5" width="3.6" height="13" rx="1.2" fill="currentColor"/><rect x="11.4" y="1.5" width="3.6" height="13" rx="1.2" fill="currentColor"/>`,
+};
+
 function modeSwitch(mode: Mode, at: number | null) {
   const atParam = at ? `at=${at}&amp;` : "";
-  const link = (m: Mode, label: string) =>
-    m === mode
-      ? `<strong aria-current="page">${label}</strong>`
-      : `<a href="/view?${atParam}mode=${m}${at ? `#m${at}` : ""}">${label}</a>`;
-  return `<nav class="modes" aria-label="表示">${link("single", "一本の流れ")}<span aria-hidden="true">・</span>${link("columns", "会話ごとの列")}</nav>`;
+  const link = (m: Mode, label: string, short: string) =>
+    `<a href="/view?${atParam}mode=${m}${at ? `#m${at}` : ""}" data-mode="${m}"${
+      m === mode ? ' aria-current="page"' : ""
+    } title="${label}" aria-label="${label}"><svg class="mode-icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">${
+      MODE_ICONS[m]
+    }</svg><span class="label-full" aria-hidden="true">${label}</span><span class="label-short" aria-hidden="true">${short}</span></a>`;
+  return `<nav class="modes" aria-label="表示">${link("single", "一本の流れ", "一本")}${link("columns", "会話ごとの列", "列")}</nav>`;
 }
 
 async function anchorOf(env: Env, url: URL): Promise<{ seq: number; t: string } | null> {
@@ -270,11 +280,11 @@ async function flowPage(env: Env, url: URL) {
   const empty = msgs.length ? "" : `<p class="empty">${anchored ? "その投稿は見つかりません。" : "まだ書き込みはありません。"}</p>`;
   const list = msgs.map((m) => renderMessage(m, names, mode)).join("\n");
   const venues = mode === "columns" ? `<div id="venues" class="venue-head" aria-hidden="true"></div>` : "";
-  const main = `${modeSwitch(mode, anchor?.seq ?? null)}${older}${venues}<section id="flow" class="flow${
+  const main = `${older}${venues}<section id="flow" class="flow${
     mode === "columns" ? " columns" : ""
   }">${list}</section>${empty}${newer}`;
   const live = !anchored;
-  return html(page("お通り", main, { live, lastSeq: live ? head : 0, mode }));
+  return html(page("お通り", main, { live, lastSeq: live ? head : 0, mode, at: anchor?.seq ?? null }));
 }
 
 async function fragment(env: Env, url: URL) {
@@ -304,7 +314,7 @@ async function confirmedListPage(env: Env) {
     .join("");
   const main = confirmed.length
     ? `<h1>確定版</h1><table class="confirmed"><thead><tr><th>ラベル</th><th>版</th><th>範囲</th><th>件数</th><th>登録者</th><th>登録時刻</th></tr></thead><tbody>${rows}</tbody></table>`
-    : `<h1>確定版</h1><p class="empty">確定版はまだありません。</p>`;
+    : `<h1>確定版</h1><p class="empty">確定版はまだありません。Muse が一日分の会話を確定すると、ここに日ごとに並びます。</p>`;
   return html(page("確定版 — お通り", main));
 }
 
