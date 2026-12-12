@@ -97,6 +97,46 @@ describe("読み取り専用ページ（仕様書 7 章）", () => {
     expect((await fetchWorker("/view/blob/b_missing")).status).toBe(404);
   });
 
+  it("ブロブの右ペイン用の断片：ページの枠を付けずに中身だけを返す", async () => {
+    const a = await makeAgent();
+    const r = await callOk(a.token, "append", {
+      messages: [
+        {
+          speaker: "agent",
+          body: "x",
+          blobs: [
+            { label: "図", content_type: "image/png", data_base64: PNG_1PX },
+            { label: "メモ", content_type: "text/markdown", text: "# 見出し\n<script>alert(1)</script>" },
+            { label: "データ", content_type: "application/json", text: '{"a":1}' },
+          ],
+        },
+      ],
+    });
+    const [img, doc, json] = r.blob_ids[0];
+    const imgPanel = await fetchWorker(`/view/blob/${img}/panel`);
+    expect(imgPanel.status).toBe(200);
+    expect(imgPanel.headers.get("Content-Security-Policy")).toContain("script-src 'self'");
+    const imgHtml = await imgPanel.text();
+    expect(imgHtml).toContain(`src="/view/blob/${img}/raw"`);
+    expect(imgHtml).not.toContain("<html");
+    const docHtml = await (await fetchWorker(`/view/blob/${doc}/panel`)).text();
+    expect(docHtml).toContain("<h1>見出し</h1>");
+    expect(docHtml).toContain("&lt;script&gt;");
+    expect(docHtml).not.toContain("<script>alert");
+    expect(await (await fetchWorker(`/view/blob/${json}/panel`)).text()).toContain("&quot;a&quot;: 1");
+    expect((await fetchWorker("/view/blob/b_missing/panel")).status).toBe(404);
+  });
+
+  it("流れのページの最後に余白の帯を置き、未読・新着という言葉は使わない", async () => {
+    const a = await makeAgent();
+    await callOk(a.token, "append", { messages: [{ speaker: "agent", body: "余白の確認" }] });
+    const html = await (await fetchWorker("/view")).text();
+    expect(html).toMatch(/<\/section><div class="end-space" aria-hidden="true"><\/div><\/main>/);
+    const js = await (await fetchWorker("/view/assets/app.js")).text();
+    expect(js).not.toMatch(/未読|新着 /);
+    expect(js).toContain("to-latest");
+  });
+
   it("確定版の一覧と 1 つを表示する", async () => {
     const a = await makeAgent();
     const seqs = await insertRaw(a.id, [{ received_at: "2004-05-05T01:00:00.000Z", body: "生の発話" }]);
