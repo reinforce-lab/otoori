@@ -21,6 +21,11 @@ import { escapeHtml } from "./util";
 import { VIEW_CSS, VIEW_JS } from "./view-assets";
 
 const PAGE_SIZE = 50;
+/**
+ * 流れの最後の投稿の後ろに置く余白の帯。スクロールする中身の一部なので、下にまだ投稿があるうちは
+ * 投稿が画面の下端まで流れ、一番下まで来たときだけ空きが出る。最新へ戻る丸ボタンはこの帯の高さに収まる
+ */
+const END_SPACE = `<div class="end-space" aria-hidden="true"></div>`;
 const FRAGMENT_MAX = 100;
 
 // ---------------------------------------------------------------- Markdown
@@ -120,6 +125,7 @@ function blobIcons(blobs: BlobRef[]) {
     .map((b) => {
       const href = `/view/blob/${escapeHtml(b.blob_id)}`;
       const label = escapeHtml(b.label);
+      // クリックすると右ペイン（スマホ幅では下からの全面）に開く。JavaScript がなければブロブのページへ移る
       if (isImageType(b.content_type)) {
         return `<li><a class="blob image" href="${href}" title="${label}"><img src="${href}/raw" alt="${label}" loading="lazy"><span>${label}</span></a></li>`;
       }
@@ -282,7 +288,7 @@ async function flowPage(env: Env, url: URL) {
   const venues = mode === "columns" ? `<div id="venues" class="venue-head" aria-hidden="true"></div>` : "";
   const main = `${older}${venues}<section id="flow" class="flow${
     mode === "columns" ? " columns" : ""
-  }">${list}</section>${empty}${newer}`;
+  }">${list}</section>${empty}${newer}${END_SPACE}`;
   const live = !anchored;
   return html(page("お通り", main, { live, lastSeq: live ? head : 0, mode, at: anchor?.seq ?? null }));
 }
@@ -350,7 +356,7 @@ async function confirmedPage(env: Env, label: string, url: URL) {
     const late = r.late_count ? `<p class="late">確定後に、この範囲の投稿が ${r.late_count} 件届いています（流れのページで読めます）。</p>` : "";
     const main = `<h1>確定版 ${escapeHtml(r.label)}（第${r.version}版）</h1>
 <p class="range"><time datetime="${r.range.from}">${r.range.from}</time> 〜 <time datetime="${r.range.to}">${r.range.to}</time> ・ ${r.message_count} 件 ・ 登録 ${escapeHtml(r.registered_by)}</p>
-${versions}${note}${late}${summary}${memory}<section id="flow" class="flow">${[...r.messages].sort(byTime).map((m) => renderMessage(m, names)).join("\n")}</section>${more}`;
+${versions}${note}${late}${summary}${memory}<section id="flow" class="flow">${[...r.messages].sort(byTime).map((m) => renderMessage(m, names)).join("\n")}</section>${more}${END_SPACE}`;
     return html(page(`確定版 ${r.label} — お通り`, main));
   } catch (e) {
     if (e instanceof OtooriError) return html(page("見つかりません — お通り", `<p class="empty">${escapeHtml(e.message)}</p>`), e.status);
@@ -358,9 +364,10 @@ ${versions}${note}${late}${summary}${memory}<section id="flow" class="flow">${[.
   }
 }
 
-async function blobPage(env: Env, id: string) {
-  const blob = await getBlobBytes(env, id);
-  if (!blob) return html(page("見つかりません — お通り", `<p class="empty">そのブロブはありません。</p>`), 404);
+type BlobBytes = NonNullable<Awaited<ReturnType<typeof getBlobBytes>>>;
+
+/** ブロブの中身の HTML。ブロブのページと右ペインで同じものを使う */
+function blobContent(blob: BlobBytes) {
   const raw = `/view/blob/${blob.id}/raw`;
   let content: string;
   if (isImageType(blob.content_type)) {
@@ -372,8 +379,23 @@ async function blobPage(env: Env, id: string) {
         ? `<div class="md doc">${renderMarkdown(text)}</div>`
         : `<pre class="doc">${escapeHtml(blob.content_type === "application/json" ? prettyJson(text) : text)}</pre>`;
   }
-  const main = `<p class="blobmeta">${escapeHtml(blob.id)} ・ ${escapeHtml(blob.content_type)} ・ ${blob.bytes.toLocaleString("ja-JP")} バイト ・ <a href="${raw}">元のデータ</a></p>${content}`;
-  return html(page(`${blob.id} — お通り`, main));
+  const meta = `<p class="blobmeta">${escapeHtml(blob.id)} ・ ${escapeHtml(blob.content_type)} ・ ${blob.bytes.toLocaleString("ja-JP")} バイト ・ <a href="${raw}" target="_blank" rel="noopener">元のデータ</a></p>`;
+  return { meta, content };
+}
+
+async function blobPage(env: Env, id: string) {
+  const blob = await getBlobBytes(env, id);
+  if (!blob) return html(page("見つかりません — お通り", `<p class="empty">そのブロブはありません。</p>`), 404);
+  const { meta, content } = blobContent(blob);
+  return html(page(`${blob.id} — お通り`, `${meta}${content}`));
+}
+
+/** 右ペインに入れる断片。ページの枠は付けない */
+async function blobPanel(env: Env, id: string) {
+  const blob = await getBlobBytes(env, id);
+  if (!blob) return html(`<p class="empty">そのブロブはありません。</p>`, 404);
+  const { meta, content } = blobContent(blob);
+  return html(`${content}${meta}`);
 }
 
 function prettyJson(text: string) {
@@ -428,6 +450,8 @@ export async function handleView(request: Request, env: Env, url: URL): Promise<
   }
   let m = /^\/view\/confirmed\/([^/]+)$/.exec(path);
   if (m) return confirmedPage(env, decodeURIComponent(m[1]), url);
+  m = /^\/view\/blob\/([^/]+)\/panel$/.exec(path);
+  if (m) return blobPanel(env, decodeURIComponent(m[1]));
   m = /^\/view\/blob\/([^/]+)\/raw$/.exec(path);
   if (m) return blobRaw(env, decodeURIComponent(m[1]));
   m = /^\/view\/blob\/([^/]+)$/.exec(path);
