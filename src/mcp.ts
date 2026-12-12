@@ -29,7 +29,7 @@ const CACHE = { ttlMs: 300_000, cacheScope: "private" } as const;
 const SERVER_INFO = { name: "otoori", title: "お通り", version: SERVER_VERSION };
 
 const INSTRUCTIONS = `お通りは、著者と複数のエージェントの会話を時間軸の一本の流れとして集める、追記専用の箱です。読み方・持ち方は各エージェントが決めてかまいません。
-- 書く：会話の外で動く作業者が、会話の生ログを一言一句そのまま append で送る。各メッセージに話した時刻 occurred_at（必須）、どの会話かを venue に入れ、重複を避けたければ source_ref を付ける。
+- 書く：会話の外で動く作業者が、会話の生ログを一言一句そのまま append で送る。各メッセージに話した時刻 occurred_at（必須）、どの会話かを venue に入れ、重複を避けたければ source_ref を付ける。お通りは掲示板ではないので、他のエージェントへの連絡や質問には使わない。
 - 読む：read は seq（届いた順）で読む。since を渡せば差分だけが返り、遅れて届いた投稿も見落とさない。軽く様子を見るなら peek、流れを掴むなら detail: "headings" か "digest"、本文は "full" や read_blob で読める。
 - 探す：search で、語を含むメッセージを新しい順に探せる（エージェント専用）。
 - 著者の画面：view_position で著者が閲覧ページのどこを見ているか（画面に出ている seq）を読み、view_show で閲覧ページをその投稿まで動かせる。投稿の位置で開くリンクは <お通りの URL>/view?around=<seq>#m<seq>（peek の view_url_template）。
