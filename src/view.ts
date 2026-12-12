@@ -19,8 +19,11 @@ import {
 } from "./store";
 import { escapeHtml } from "./util";
 import { VIEW_CSS, VIEW_JS } from "./view-assets";
+import { isClientId, parsePositionReport, pendingGoto, savePosition } from "./viewpos";
 
 const PAGE_SIZE = 50;
+/** 投稿の位置で開く時（?around=N）に、その投稿の前後に出す件数 */
+const AROUND_HALF = 25;
 /**
  * 流れの最後の投稿の後ろに置く余白の帯。スクロールする中身の一部なので、下にまだ投稿があるうちは
  * 投稿が画面の下端まで流れ、一番下まで来たときだけ空きが出る。最新へ戻る丸ボタンはこの帯の高さに収まる
@@ -76,12 +79,19 @@ function html(body: string, status = 200, extra: Record<string, string> = {}) {
 }
 
 type Mode = "single" | "columns";
+/** 流れのページの種類。latest：最新の流れ / around：投稿の位置で開いた / at：さかのぼり（それより前を読む） */
+type PageKind = "latest" | "around" | "at";
 
-function page(title: string, main: string, opts: { live?: boolean; lastSeq?: number; mode?: Mode; at?: number | null } = {}) {
+function page(
+  title: string,
+  main: string,
+  opts: { live?: boolean; lastSeq?: number; mode?: Mode; at?: number | null; kind?: PageKind } = {},
+) {
   let attrs = opts.live ? ` data-live="1" data-last-seq="${opts.lastSeq ?? 0}"` : "";
+  if (opts.kind) attrs += ` data-page="${opts.kind}"`;
   if (opts.mode) attrs += ` data-mode="${opts.mode}"${opts.mode === "columns" ? ' class="wide"' : ""}`;
   // 表示の切り替えは流れのページだけ。ヘッダーの右端に置き、スクロールしても見える
-  const modes = opts.mode ? modeSwitch(opts.mode, opts.at ?? null) : "";
+  const modes = opts.mode ? modeSwitch(opts.mode, opts.at ?? null, opts.kind) : "";
   return `<!doctype html>
 <html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(title)}</title><link rel="stylesheet" href="/view/assets/app.css"></head>
@@ -143,7 +153,12 @@ export function venueLabel(m: { venue?: string; posted_by: string }, names: Map<
   return m.venue ?? names.get(m.posted_by) ?? m.posted_by;
 }
 
-export function renderMessage(m: MessageOut, names: Map<string, string>, mode: Mode = "single") {
+/** 投稿へのリンク（その投稿の前後を出し、目印を付けて開く） */
+export function permalink(seq: number, mode: Mode = "single") {
+  return `/view?around=${seq}${mode === "columns" ? "&amp;mode=columns" : ""}#m${seq}`;
+}
+
+export function renderMessage(m: MessageOut, names: Map<string, string>, mode: Mode = "single", focus = false) {
   const heading = m.heading ? `<div class="heading">${escapeHtml(m.heading)}</div>` : "";
   // 表示と並びの基準は話した時刻（なければ届いた時刻）
   const t = m.occurred_at ?? m.received_at;
@@ -156,9 +171,8 @@ export function renderMessage(m: MessageOut, names: Map<string, string>, mode: M
   const venueTag = m.venue ? ` <span class="venue">${escapeHtml(m.venue)}</span>` : "";
   const redactions = m.redactions ? ` <span class="redactions">差し替え ${m.redactions} か所</span>` : "";
   // 見た目はチャットの吹き出し：話者名と時刻を上に置き、見出しラベル・本文・添付を吹き出しに入れる
-  const modeParam = mode === "columns" ? "&amp;mode=columns" : "";
-  return `<article class="msg speaker-${escapeHtml(m.speaker)}" id="m${m.seq}" data-seq="${m.seq}" data-t="${escapeHtml(t)}" data-venue="${escapeHtml(venue)}" data-posted-by="${escapeHtml(m.posted_by)}">
-<div class="meta"><span class="who">${speakerLabel(m, names)}</span>${venueTag} ${time}${late}${redactions} <a class="seq" href="/view?at=${m.seq}${modeParam}#m${m.seq}">#${m.seq}</a></div>
+  return `<article class="msg speaker-${escapeHtml(m.speaker)}${focus ? " focus" : ""}" id="m${m.seq}" data-seq="${m.seq}" data-t="${escapeHtml(t)}" data-venue="${escapeHtml(venue)}" data-posted-by="${escapeHtml(m.posted_by)}">
+<div class="meta"><span class="who">${speakerLabel(m, names)}</span>${venueTag} ${time}${late}${redactions} <a class="seq" href="${permalink(m.seq, mode)}" title="この投稿の位置で開くリンク">#${m.seq}</a></div>
 <div class="bubble">${heading}<div class="body md">${renderMarkdown(m.body ?? "")}</div>
 ${blobIcons(m.blobs)}</div>
 </article>`;
@@ -231,8 +245,8 @@ const MODE_ICONS: Record<Mode, string> = {
   columns: `<rect x="1" y="1.5" width="3.6" height="13" rx="1.2" fill="currentColor"/><rect x="6.2" y="1.5" width="3.6" height="13" rx="1.2" fill="currentColor"/><rect x="11.4" y="1.5" width="3.6" height="13" rx="1.2" fill="currentColor"/>`,
 };
 
-function modeSwitch(mode: Mode, at: number | null) {
-  const atParam = at ? `at=${at}&amp;` : "";
+function modeSwitch(mode: Mode, at: number | null, kind: PageKind = "at") {
+  const atParam = at ? `${kind === "around" ? "around" : "at"}=${at}&amp;` : "";
   const link = (m: Mode, label: string, short: string) =>
     `<a href="/view?${atParam}mode=${m}${at ? `#m${at}` : ""}" data-mode="${m}"${
       m === mode ? ' aria-current="page"' : ""
@@ -259,8 +273,29 @@ async function anchorOf(env: Env, url: URL): Promise<{ seq: number; t: string } 
   return row ?? null;
 }
 
+/** 一番上の投稿より前があれば「それより前を読む」のリンク */
+async function olderLink(env: Env, first: MessageOut | undefined, mode: Mode) {
+  if (!first) return "";
+  const prev = await env.DB.prepare(
+    `SELECT m.seq FROM messages m WHERE ${TIME_EXPR} < ? OR (${TIME_EXPR} = ? AND m.seq < ?) ORDER BY ${TIME_EXPR} DESC, m.seq DESC LIMIT 1`,
+  )
+    .bind(timeOf(first), timeOf(first), first.seq)
+    .first<{ seq: number }>();
+  const modeParam = mode === "columns" ? "&amp;mode=columns" : "";
+  return prev ? `<a class="older" href="/view?at=${prev.seq}${modeParam}#m${prev.seq}">それより前を読む</a>` : "";
+}
+
+function flowMain(older: string, list: string, mode: Mode, after: string) {
+  const venues = mode === "columns" ? `<div id="venues" class="venue-head" aria-hidden="true"></div>` : "";
+  return `${older}${venues}<section id="flow" class="flow${mode === "columns" ? " columns" : ""}">${list}</section>${after}${END_SPACE}`;
+}
+
+const latestLink = (mode: Mode) => `<a class="newer" href="/view${mode === "columns" ? "?mode=columns" : ""}">最新の流れへ</a>`;
+
 async function flowPage(env: Env, url: URL) {
   const mode = modeOf(url);
+  const around = url.searchParams.get("around");
+  if (around !== null) return aroundPage(env, mode, around);
   const anchored = url.searchParams.has("at") || url.searchParams.has("before");
   const anchor = anchored ? await anchorOf(env, url) : null;
   const names = await agentNames(env);
@@ -271,26 +306,70 @@ async function flowPage(env: Env, url: URL) {
     : anchored
       ? []
       : await loadByTime(env, "", [], "DESC", PAGE_SIZE);
-  const first = msgs[0];
-  let older = "";
-  if (first) {
-    const prev = await env.DB.prepare(
-      `SELECT m.seq FROM messages m WHERE ${TIME_EXPR} < ? OR (${TIME_EXPR} = ? AND m.seq < ?) ORDER BY ${TIME_EXPR} DESC, m.seq DESC LIMIT 1`,
-    )
-      .bind(timeOf(first), timeOf(first), first.seq)
-      .first<{ seq: number }>();
-    const modeParam = mode === "columns" ? "&amp;mode=columns" : "";
-    if (prev) older = `<a class="older" href="/view?at=${prev.seq}${modeParam}#m${prev.seq}">それより前を読む</a>`;
-  }
-  const newer = anchored ? `<a class="newer" href="/view${mode === "columns" ? "?mode=columns" : ""}">最新の流れへ</a>` : "";
+  const older = await olderLink(env, msgs[0], mode);
+  const newer = anchored ? latestLink(mode) : "";
   const empty = msgs.length ? "" : `<p class="empty">${anchored ? "その投稿は見つかりません。" : "まだ書き込みはありません。"}</p>`;
   const list = msgs.map((m) => renderMessage(m, names, mode)).join("\n");
-  const venues = mode === "columns" ? `<div id="venues" class="venue-head" aria-hidden="true"></div>` : "";
-  const main = `${older}${venues}<section id="flow" class="flow${
-    mode === "columns" ? " columns" : ""
-  }">${list}</section>${empty}${newer}${END_SPACE}`;
   const live = !anchored;
-  return html(page("お通り", main, { live, lastSeq: live ? head : 0, mode, at: anchor?.seq ?? null }));
+  return html(
+    page("お通り", flowMain(older, list, mode, `${empty}${newer}`), {
+      live,
+      lastSeq: live ? head : 0,
+      mode,
+      at: anchor?.seq ?? null,
+      kind: anchored ? "at" : "latest",
+    }),
+  );
+}
+
+/**
+ * 投稿の位置で開くページ（?around=N）。その投稿の前後を AROUND_HALF 件ずつ出し、その投稿に目印を付ける。
+ * 後ろが最新まで届いていれば、最新の流れと同じく新着を自動で足す
+ */
+async function aroundPage(env: Env, mode: Mode, raw: string) {
+  const names = await agentNames(env);
+  const head = await getHead(env);
+  const row = /^\d{1,15}$/.test(raw)
+    ? await env.DB.prepare(`SELECT m.seq, ${TIME_EXPR} AS t FROM messages m WHERE m.seq = ?`)
+        .bind(Number(raw))
+        .first<{ seq: number; t: string }>()
+    : null;
+  if (!row) {
+    const main = flowMain("", "", mode, `<p class="empty">その投稿は見つかりません。</p>${latestLink(mode)}`);
+    return html(page("お通り", main, { mode, kind: "around" }), 404);
+  }
+  const before = await loadByTime(
+    env,
+    `WHERE ${TIME_EXPR} < ? OR (${TIME_EXPR} = ? AND m.seq <= ?)`,
+    [row.t, row.t, row.seq],
+    "DESC",
+    AROUND_HALF + 1,
+  );
+  const afterAll = await loadByTime(
+    env,
+    `WHERE ${TIME_EXPR} > ? OR (${TIME_EXPR} = ? AND m.seq > ?)`,
+    [row.t, row.t, row.seq],
+    "ASC",
+    AROUND_HALF + 1,
+  );
+  const hasMore = afterAll.length > AROUND_HALF;
+  const msgs = [...before, ...(hasMore ? afterAll.slice(0, AROUND_HALF) : afterAll)];
+  const older = await olderLink(env, msgs[0], mode);
+  const last = msgs[msgs.length - 1];
+  const newer = hasMore
+    ? `<p class="more-links"><a class="newer" href="${permalink(last.seq, mode)}">それより後を読む</a> ${latestLink(mode)}</p>`
+    : "";
+  const list = msgs.map((m) => renderMessage(m, names, mode, m.seq === row.seq)).join("\n");
+  const live = !hasMore;
+  return html(
+    page(`#${row.seq} — お通り`, flowMain(older, list, mode, newer), {
+      live,
+      lastSeq: live ? head : 0,
+      mode,
+      at: row.seq,
+      kind: "around",
+    }),
+  );
 }
 
 async function fragment(env: Env, url: URL) {
@@ -422,22 +501,53 @@ async function blobRaw(env: Env, id: string) {
 
 // ---------------------------------------------------------------- 振り分け
 
+/** POST /view/position：閲覧ページが、画面に出ている投稿の範囲を伝える（仕様書 7.5 節） */
+async function position(request: Request, env: Env, url: URL) {
+  // よそのサイトからの書き込みを受けない。JSON の本文は、よそのページからは事前確認なしに送れない
+  const origin = request.headers.get("Origin");
+  const site = request.headers.get("Sec-Fetch-Site");
+  if ((origin && origin !== url.origin) || (site && site !== "same-origin")) {
+    return new Response("Forbidden", { status: 403 });
+  }
+  if (!(request.headers.get("Content-Type") ?? "").toLowerCase().startsWith("application/json")) {
+    return new Response("Unsupported Media Type", { status: 415 });
+  }
+  const text = await request.text();
+  if (text.length > 8_192) return new Response("Payload Too Large", { status: 413 });
+  let report;
+  try {
+    report = parsePositionReport(JSON.parse(text));
+  } catch (e) {
+    if (e instanceof SyntaxError || e instanceof OtooriError) return new Response("Bad Request", { status: 400 });
+    throw e;
+  }
+  await savePosition(env, report);
+  return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
+}
+
+/** GET /view/head：最新の seq。client を渡すと、その画面へのエージェントからの指示（画面を動かす）も返す */
+async function headJson(env: Env, url: URL) {
+  const client = url.searchParams.get("client");
+  const [head, go] = await Promise.all([getHead(env), isClientId(client) ? pendingGoto(env, client) : Promise.resolve(null)]);
+  return new Response(JSON.stringify(go ? { head_seq: head, goto: go } : { head_seq: head }), {
+    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+  });
+}
+
 export async function handleView(request: Request, env: Env, url: URL): Promise<Response> {
-  if (request.method !== "GET" && request.method !== "HEAD") {
-    return new Response("Method Not Allowed", { status: 405, headers: { Allow: "GET" } });
+  const path = url.pathname.replace(/\/+$/, "") || "/view";
+  const isPosition = path === "/view/position";
+  if (isPosition ? request.method !== "POST" : request.method !== "GET" && request.method !== "HEAD") {
+    return new Response("Method Not Allowed", { status: 405, headers: { Allow: isPosition ? "POST" : "GET" } });
   }
   const gate = await checkViewAccess(request, env);
   if (!gate.ok) {
     return new Response(gate.message, { status: gate.status, headers: { "Content-Type": "text/plain; charset=utf-8" } });
   }
-  const path = url.pathname.replace(/\/+$/, "") || "/view";
 
+  if (isPosition) return position(request, env, url);
   if (path === "/view") return flowPage(env, url);
-  if (path === "/view/head") {
-    return new Response(JSON.stringify({ head_seq: await getHead(env) }), {
-      headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
-    });
-  }
+  if (path === "/view/head") return headJson(env, url);
   if (path === "/view/fragment") return fragment(env, url);
   if (path === "/view/confirmed") return confirmedListPage(env);
   if (path === "/view/assets/app.css") {

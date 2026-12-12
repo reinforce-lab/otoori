@@ -113,6 +113,12 @@ h1 { font-size: 1.2em; }
 .blob.image img { width: 40px; height: 40px; object-fit: cover; border-radius: 6px; }
 
 .older, .newer { display: block; text-align: center; margin: .5em 0 1em; }
+.more-links { display: flex; justify-content: center; gap: 2em; margin: .5em 0 1em; }
+.more-links .newer { display: inline; margin: 0; }
+/* 投稿の位置で開いた時・エージェントが画面を動かした時の目印。枠は残し、着いた時だけ光らせる */
+.msg.focus .bubble { outline: 2px solid var(--accent); outline-offset: 3px; }
+.msg.flash .bubble { animation: arrive 1.6s ease-out; }
+@media (prefers-reduced-motion: reduce) { .msg.flash .bubble { animation: none; } }
 .empty, .blobmeta, .range, .versions, .note { color: var(--muted); }
 .blobmeta { font-size: .85em; }
 img.full { max-width: 100%; }
@@ -362,6 +368,7 @@ export const VIEW_JS = `(() => {
   const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const isFlowPage = !!flow && !!body.dataset.mode;
   const live = body.dataset.live === "1";
+  const pageKind = body.dataset.page || "latest";
   const currentMode = () => (body.dataset.mode === "columns" ? "columns" : "single");
 
   // 列の見出しと右ペインをヘッダーのすぐ下に置くため、ヘッダーの高さを CSS に渡す（スマホ幅では折り返して高くなる）
@@ -476,6 +483,107 @@ export const VIEW_JS = `(() => {
     body.append(latestBtn);
   }
 
+  // ---- 今見ている位置を伝える（エージェントが MCP の view_position で読む）
+  // スクロールが止まってから少し待ち、画面に出ている投稿の seq を送る。中身が変わらなければ送らない（D1 の書き込みを抑える）
+  // 著者が操作した直後の報告だけ「操作した」とし、最後に操作された画面が「今見ている画面」になる
+  const REPORT_DELAY_MS = 1500;
+  const INPUT_WINDOW_MS = 3000;
+  let lastInput = -1e9;
+  let clientId = null;
+  if (isFlowPage) {
+    try {
+      clientId = sessionStorage.getItem("otoori-client");
+      if (!clientId) {
+        const raw = crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2);
+        clientId = raw.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64);
+        sessionStorage.setItem("otoori-client", clientId);
+      }
+    } catch (_) {
+      clientId = null;
+    }
+  }
+  function deviceOf() {
+    const ua = navigator.userAgent;
+    if (/iPhone|iPod/.test(ua)) return "iPhone";
+    if (/iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return "iPad";
+    if (/Android/.test(ua)) return "Android";
+    if (/Macintosh|Mac OS X/.test(ua)) return "Mac";
+    if (/Windows/.test(ua)) return "Windows";
+    if (/Linux/.test(ua)) return "Linux";
+    return "その他";
+  }
+  function visibleSeqs() {
+    const list = msgList();
+    const i0 = firstIndex(list, (r) => r.bottom > viewTop());
+    const i1 = firstIndex(list, (r) => r.top >= window.innerHeight);
+    const out = [];
+    for (let i = i0; i < i1 && out.length < 100; i++) out.push(Number(list[i].dataset.seq));
+    return out;
+  }
+  let lastReport = "";
+  function sendPosition(extra) {
+    if (!clientId) return Promise.resolve();
+    const b = Object.assign({ client: clientId, device: deviceOf(), page: pageKind, mode: currentMode(), visible: visibleSeqs(), at_end: follow || nearEnd() }, extra);
+    const key = JSON.stringify([b.page, b.mode, b.visible, b.at_end]);
+    if (key === lastReport && !b.interacted && !b.initial && !b.ack) return Promise.resolve();
+    lastReport = key;
+    return fetch("/view/position", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(b),
+      credentials: "same-origin",
+      cache: "no-store",
+      keepalive: true,
+    }).catch(() => {});
+  }
+  let reportTimer = 0;
+  let reportInteracted = false;
+  function scheduleReport(interacted) {
+    if (!clientId) return;
+    reportInteracted = reportInteracted || !!interacted;
+    clearTimeout(reportTimer);
+    reportTimer = setTimeout(() => {
+      const i = reportInteracted;
+      reportInteracted = false;
+      if (document.visibilityState === "visible") sendPosition({ interacted: i });
+    }, REPORT_DELAY_MS);
+  }
+
+  // ---- 目印：投稿の位置で開いた時と、エージェントが画面を動かした時に、その投稿を囲む
+  function markFocus(el, flash) {
+    for (const x of document.querySelectorAll(".msg.focus")) if (x !== el) x.classList.remove("focus");
+    if (!el) return;
+    el.classList.add("focus");
+    if (flash) { el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash"); }
+  }
+  // エージェントの指示で、読み込まれている投稿までスクロールする（画面の真ん中に出す）
+  function focusTo(el) {
+    markFocus(el, true);
+    follow = false;
+    anchor = null;
+    const smooth = !reduceMotion;
+    autoUntil = performance.now() + (smooth ? 1500 : 150);
+    el.scrollIntoView({ block: "center", behavior: smooth ? "smooth" : "auto" });
+    const u = new URL(location.href);
+    u.hash = "m" + el.dataset.seq;
+    history.replaceState(null, "", u.pathname + u.search + u.hash);
+    setTimeout(() => { autoUntil = 0; capture(); updateLatest(); scheduleReport(false); }, smooth ? 1600 : 200);
+  }
+  let handledGoto = "";
+  async function handleGoto(g) {
+    if (!g || typeof g.id !== "string" || g.id === handledGoto) return;
+    handledGoto = g.id;
+    const seq = Number(g.seq);
+    if (!Number.isSafeInteger(seq) || seq < 1) return;
+    // 受け取ったことを先に伝える（ページを開き直しても、同じ指示で二度動かないように）
+    await sendPosition({ interacted: false, ack: g.id });
+    const el = document.getElementById("m" + seq);
+    if (el && el.classList.contains("msg")) { focusTo(el); return; }
+    // 読み込まれていない投稿は、その投稿の位置でページを開き直す
+    const mode = currentMode() === "columns" ? "&mode=columns" : "";
+    location.assign("/view?around=" + seq + mode + "#m" + seq);
+  }
+
   let ticking = false;
   function scheduleLatest() {
     if (ticking) return;
@@ -484,6 +592,7 @@ export const VIEW_JS = `(() => {
   }
   if (flow) {
     window.addEventListener("scroll", () => {
+      scheduleReport(performance.now() - lastInput < INPUT_WINDOW_MS);
       if (autoScrolling()) {
         if (distFromEnd() > 2) { scheduleLatest(); return; }
         autoUntil = 0;
@@ -493,9 +602,12 @@ export const VIEW_JS = `(() => {
     }, { passive: true });
     // 自分で動かし始めたら、ページ側の自動の動きはやめる
     for (const type of ["wheel", "touchstart", "mousedown"]) {
-      window.addEventListener(type, () => { autoUntil = 0; }, { passive: true });
+      window.addEventListener(type, () => { autoUntil = 0; lastInput = performance.now(); }, { passive: true });
     }
-    window.addEventListener("resize", () => { syncHeaderHeight(); restore(); scheduleLatest(); });
+    for (const type of ["touchmove", "keydown", "pointerdown"]) {
+      window.addEventListener(type, () => { lastInput = performance.now(); }, { passive: true });
+    }
+    window.addEventListener("resize", () => { syncHeaderHeight(); restore(); scheduleLatest(); scheduleReport(false); });
     // 中身の高さや幅が変わったら（新着、画像の読み込み、本文の開閉、右ペインの開閉、表示の切り替え）、位置を戻す
     if ("ResizeObserver" in window) {
       new ResizeObserver(() => { restore(); scheduleLatest(); }).observe(document.querySelector("main") || flow);
@@ -508,6 +620,7 @@ export const VIEW_JS = `(() => {
   if (live && "scrollRestoration" in history) history.scrollRestoration = "manual";
   const target = location.hash ? document.getElementById(location.hash.slice(1)) : null;
   if (target) {
+    if (target.classList.contains("msg")) markFocus(target, false);
     target.scrollIntoView({ block: "center" });
     capture();
   } else if (live) {
@@ -516,6 +629,8 @@ export const VIEW_JS = `(() => {
     capture();
   }
   updateLatest();
+  // 開いたことを伝える（開いた画面が「今見ている画面」になる）。画像の読み込みなどで位置が落ち着くのを少し待つ
+  if (clientId) setTimeout(() => sendPosition({ interacted: true, initial: true }), 800);
 
   // ---- 表示の切り替え（ヘッダーの右端）。読み込み直さず、読んでいた投稿の位置を保つ
   function withMode(href, mode) {
@@ -558,6 +673,7 @@ export const VIEW_JS = `(() => {
     if (here) history.replaceState(null, "", here);
     restore();
     updateLatest();
+    scheduleReport(true);
   }
 
   if (isFlowPage) {
@@ -657,8 +773,10 @@ export const VIEW_JS = `(() => {
     openPane(id, label, e.target.closest(".msg"));
   });
 
-  // 新着の自動追加（最新の流れのページだけ）。5 秒おきに最新の seq を確かめ、増えていれば断片を取って時刻の位置に入れる
-  if (!live || !flow) return;
+  // 5 秒おきにお通りを見に行く（流れのページ全部）。
+  // ・エージェントからの「この投稿を出して」（view_show）があれば受け取って動く
+  // ・最新の流れのページでは、最新の seq が増えていれば断片を取って時刻の位置に入れる
+  if (!isFlowPage) return;
   let lastSeq = Number(body.dataset.lastSeq || "0");
   let busy = false;
 
@@ -666,8 +784,10 @@ export const VIEW_JS = `(() => {
     if (busy || document.visibilityState !== "visible") return;
     busy = true;
     try {
-      const head = await fetch("/view/head", { cache: "no-store", credentials: "same-origin" }).then((r) => r.ok ? r.json() : null);
-      if (!head || head.head_seq <= lastSeq) return;
+      const q = clientId ? "?client=" + encodeURIComponent(clientId) : "";
+      const head = await fetch("/view/head" + q, { cache: "no-store", credentials: "same-origin" }).then((r) => r.ok ? r.json() : null);
+      if (head && head.goto) await handleGoto(head.goto);
+      if (!live || !head || head.head_seq <= lastSeq) return;
       for (let i = 0; i < 20; i++) {
         const mode = currentMode() === "columns" ? "&mode=columns" : "";
         const res = await fetch("/view/fragment?since=" + lastSeq + mode, { cache: "no-store", credentials: "same-origin" });
@@ -701,6 +821,11 @@ export const VIEW_JS = `(() => {
 
   setInterval(check, POLL_MS);
   // タブが裏に回っている間は確かめない。戻った時に一度確かめる
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") check(); });
+  // 前面に戻ったら、その画面を「今見ている画面」として位置を伝える
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible") return;
+    check();
+    scheduleReport(true);
+  });
 })();
 `;
