@@ -128,6 +128,13 @@ table.confirmed th, table.confirmed td { border-bottom: 1px solid var(--line); p
 
 /* 最後の投稿の後ろの余白。一番下まで来たときだけ見える */
 .end-space { height: calc(var(--end-space) + env(safe-area-inset-bottom, 0px)); }
+/* 最新まで届いている流れの、帯の上の方に置く目印。細い横線と「ここまでが最新・20:05」の小さな一行。
+   帯の上の方に寄せ、丸ボタン（帯の真ん中の高さ）とは重ならない位置に置く。色は控えめにする */
+.end-mark { padding-top: .9rem; display: flex; flex-direction: column; align-items: center; gap: .4rem;
+  color: var(--muted); font-size: .75rem; line-height: 1.4; }
+.end-mark[hidden] { display: none; }
+.end-line { display: block; width: min(10rem, 40%); border-top: 1px solid var(--line); }
+.end-text { margin: 0; font-variant-numeric: tabular-nums; letter-spacing: .02em; }
 
 /* 表示モードの切り替え：ヘッダーの右端の、二つに分かれたボタン。今の表示が塗られて見える */
 header.top .modes { margin-left: auto; display: inline-flex; flex: none; border: 1px solid var(--line); border-radius: 8px;
@@ -458,12 +465,42 @@ export const VIEW_JS = `(() => {
     }
   }
 
+  // ---- 一番下の目印：最新まで届いている流れの余白の帯に「ここまでが最新・20:05」を出す（最後の投稿の時刻）。
+  // 時刻は今日なら時:分だけ、今日でなければ日付も添える。新しい投稿が足されたら書き換え、日付が変わる時のために 5 秒おきにも見直す
+  const endMark = document.querySelector(".end-mark");
+  const endDayFmt = new Intl.DateTimeFormat("ja-JP", { month: "long", day: "numeric" });
+  const endYearFmt = new Intl.DateTimeFormat("ja-JP", { year: "numeric", month: "long", day: "numeric" });
+  function updateEndMark() {
+    if (!endMark) return;
+    const list = msgList();
+    const last = list.length ? list[list.length - 1] : null;
+    const iso = last ? last.dataset.t || "" : "";
+    const d = new Date(iso);
+    if (!last || isNaN(d)) { endMark.hidden = true; return; }
+    const now = new Date();
+    let label = timeFmt.format(d);
+    if (dayKey(d) !== dayKey(now)) label = (d.getFullYear() === now.getFullYear() ? endDayFmt : endYearFmt).format(d) + " " + label;
+    const t = endMark.querySelector("time");
+    t.dataset.done = "1";
+    if (t.getAttribute("datetime") !== iso) {
+      t.setAttribute("datetime", iso);
+      t.title = "最後の投稿の時刻：" + fullFmt.format(d);
+    }
+    if (t.textContent !== label) t.textContent = label;
+    endMark.hidden = false;
+  }
+  // 目印が画面に入っている間は丸ボタンを出さない（重ならないように）
+  function endMarkInView() {
+    return !!endMark && !endMark.hidden && endMark.getBoundingClientRect().top < window.innerHeight;
+  }
+  updateEndMark();
+
   // ---- 一番下へ戻る丸ボタン（画面の下の真ん中）。一番下にいないときだけ出し、画面の下端より下にある件数を添える
   let latestBtn = null;
   const ARROW = '<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 2.5v10M3.5 8 8 12.5 12.5 8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   function updateLatest() {
     if (!latestBtn) return;
-    const show = !follow && !nearEnd();
+    const show = !follow && !nearEnd() && !endMarkInView();
     latestBtn.classList.toggle("show", show);
     if (!show) return;
     const n = countBelow();
@@ -802,6 +839,7 @@ export const VIEW_JS = `(() => {
         }
         for (const el of added) prepare(el);
         relayout(flow);
+        updateEndMark();
         document.querySelector(".empty")?.remove();
         lastSeq = Number(res.headers.get("X-Otoori-Last-Seq") || lastSeq);
         // 一番下を見ていれば最新が一番下に出るまで流し、上を読んでいれば位置を戻す
@@ -819,7 +857,7 @@ export const VIEW_JS = `(() => {
     }
   }
 
-  setInterval(check, POLL_MS);
+  setInterval(() => { updateEndMark(); check(); }, POLL_MS);
   // タブが裏に回っている間は確かめない。戻った時に一度確かめる
   // 前面に戻ったら、その画面を「今見ている画面」として位置を伝える
   document.addEventListener("visibilitychange", () => {

@@ -129,12 +129,23 @@ describe("読み取り専用ページ（仕様書 7 章）", () => {
 
   it("流れのページの最後に余白の帯を置き、未読・新着という言葉は使わない", async () => {
     const a = await makeAgent();
-    await callOk(a.token, "append", { messages: [{ speaker: "agent", body: "余白の確認" }] });
+    const r = await callOk(a.token, "append", { messages: [{ speaker: "agent", body: "余白の確認" }, { speaker: "agent", body: "その次" }] });
+    // 最新の流れ：帯の中に「ここまでが最新」の目印（時刻はページの JavaScript が入れる）
     const html = await (await fetchWorker("/view")).text();
-    expect(html).toMatch(/<\/section><div class="end-space" aria-hidden="true"><\/div><\/main>/);
+    expect(html).toMatch(
+      /<\/section><div class="end-space"><div class="end-mark" hidden><span class="end-line" aria-hidden="true"><\/span><p class="end-text">ここまでが最新<span class="end-sep" aria-hidden="true">・<\/span><time class="end-time"><\/time><\/p><\/div><\/div><\/main>/,
+    );
+    // さかのぼりのページは最新ではないので、帯だけで目印は置かない
+    const older = await (await fetchWorker(`/view?at=${r.last_seq - 1}`)).text();
+    expect(older).toMatch(/<div class="end-space" aria-hidden="true"><\/div><\/main>/);
+    expect(older).not.toContain("end-mark");
     const js = await (await fetchWorker("/view/assets/app.js")).text();
     expect(js).not.toMatch(/未読|新着 /);
+    expect(html.slice(html.indexOf('<div class="end-space"'))).not.toMatch(/未読|新着/);
     expect(js).toContain("to-latest");
+    expect(js).toContain("updateEndMark");
+    // 配る JavaScript が構文として読めること（テンプレート文字列の中のエスケープ崩れを拾う）
+    expect(() => new Function(js)).not.toThrow();
   });
 
   it("確定版の一覧と 1 つを表示する", async () => {
