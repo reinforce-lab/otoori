@@ -19,7 +19,8 @@
 	// `npx wrangler kv namespace create OAUTH_KV` で作り、表示された id をここに "id" として足す（README 参照）
 	"kv_namespaces": [
 		{
-			"binding": "OAUTH_KV"
+			"binding": "OAUTH_KV",
+			"id": "4a3939aa543149de84ff316b92a7d9a3"
 		}
 	],
 	"vars": {
