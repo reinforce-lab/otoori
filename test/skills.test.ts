@@ -175,7 +175,7 @@ describe("2026-07-28 版（新世代）の受け口", () => {
   it("既存のツールもそのまま使える（tools/list・tools/call）", async () => {
     const a = await makeAgent();
     const list = await modern(a.token, "tools/list");
-    expect(list.body.result.tools.map((t: any) => t.name).sort()).toEqual(["append", "confirm", "peek", "read", "read_blob", "read_confirmed", "search"]);
+    expect(list.body.result.tools.map((t: any) => t.name).sort()).toEqual(["append", "confirm", "peek", "read", "read_blob", "read_confirmed", "search", "view_position", "view_show"]);
     expect(list.body.result.resultType).toBe("complete");
     const call = await modern(a.token, "tools/call", { name: "append", arguments: { messages: [{ speaker: "human", body: "新世代から", occurred_at: "2026-12-12T01:00:00Z" }] } });
     expect(call.status).toBe(200);

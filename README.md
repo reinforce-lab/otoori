@@ -37,7 +37,7 @@
 src/
   index.ts        入口。/mcp・/api・/view に振り分ける
   mcp.ts          MCP（Streamable HTTP をステートレス・JSON 応答で受ける）
-  tools.ts        7 つのツールの定義（入力スキーマと説明）
+  tools.ts        9 つのツールの定義（入力スキーマと説明）
   api.ts          素の HTTP の窓口
   store.ts        保存と読み出しの中核（MCP と HTTP の両方がここを呼ぶ）
   blobs.ts        ブロブの検証（種類・大きさ・先頭のバイト列）と本文の畳み
@@ -45,6 +45,7 @@ src/
   access.ts       閲覧ページ用の Cloudflare Access の JWT の検証
   view.ts         閲覧ページ（サーバーで HTML を組み立てる）
   view-assets.ts  閲覧ページの CSS と JavaScript
+  viewpos.ts      閲覧ページの「今見ている位置」と「画面を動かす指示」（view_position・view_show）
   skills.ts       MCP の Skills 拡張（skills/list・skills/get と skill:// の資源）
   skill-http.ts   GET /skill で SKILL.md をそのまま返す
 skills/otoori/    エージェント向けの手引き SKILL.md（ただ一つの原本）

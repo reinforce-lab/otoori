@@ -3,6 +3,7 @@
 - 作成：2026-12-11（Claude）。第2版：同日夜、Issue #1「技術仕様の改訂依頼」と SPEC.md 追記15〜31 を反映。
 - 追補：2026-12-12、Issue #4 に沿って案 C（OAuth 2.1）の設計を 9.3 節に書き、9.4 節を決着させた。
 - 第3版：2026-12-12、Issue #2（venue・source_ref・peek・digest・全文検索）、Issue #5（話した時刻での並びと日の区切り、遅れて届いた分の検出）、Issue #6（確定版の要点まとめと全体メモリ）と、SPEC 追記35〜45 を反映した。スキーマの変更は `migrations/0002_venue_time_confirmed.sql`。
+- 追補：2026-12-12 夜、SPEC 追記47（投稿の位置で開くリンク、著者が見ている位置、画面を動かす）を 4.3 節・5.2 節・7.1 節・7.5 節に反映した。スキーマの変更は `migrations/0003_view_clients.sql`（表を一つ足すだけ）。
 - 要件の正本は [SPEC.md](../SPEC.md)。本書はそれを実装できる形に落とした技術仕様と、要件ごとの実現可能性の見込みをまとめたものである。
 - 実装は、著者が本書を確認してから始める。
 
@@ -225,6 +226,7 @@ ALTER TABLE confirmed_logs ADD COLUMN global_memory TEXT;  -- その時点の全
 ```
 
 - `occurred_at` の必須は、既存の行があるので列の制約ではなくサーバーの検証で行う。
+- 追記47で足した表（`migrations/0003_view_clients.sql`）：`view_clients`。一行が、開いている閲覧ページ（ブラウザのタブ）一枚で、画面に出ている投稿の seq（`visible`、JSON 配列）、表示モード、一番下で追従しているか、最後に位置が届いた時刻（`reported_at`）、最後に著者が操作した時刻（`interacted_at`、索引あり）、エージェントからの「この投稿を出して」（`goto_seq`・`goto_id`・`goto_at`）を持つ。7 日より古い行は、閲覧ページが開かれた時についでに消す。詳しくは 7.5 節。
 - 全文検索に SQLite の FTS5（仮想テーブル）は使わない。D1 の export は仮想テーブルを含むデータベースに対応しておらず、控えを取る手順が使えなくなるため。量が小さいうちは部分一致の走査で足りる（5.2 節 `search`）。
 
 ### 4.4 生ログと確定版の関係
@@ -275,8 +277,10 @@ ALTER TABLE confirmed_logs ADD COLUMN global_memory TEXT;  -- その時点の全
 | `read_blob` | 読み取り | ブロブを 1 つ取り出す |
 | `confirm` | 書き込み | 話した時刻の範囲の確定版を、要点まとめ・全体メモリと一緒に、ラベル付きで登録する |
 | `read_confirmed` | 読み取り | 確定版を読む。ラベルを省くと確定版の一覧を返す |
+| `view_position` | 読み取り | 著者が閲覧ページのどこを見ているか（画面に出ている seq）を返す（追記47、7.5 節） |
+| `view_show` | 書き込み | 閲覧ページ（最後に著者が操作した画面）を、指定した投稿までスクロールさせる（追記47、7.5 節） |
 
-`read`、`peek`、`search`、`read_blob`、`read_confirmed` には `readOnlyHint: true` を付ける。
+`read`、`peek`、`search`、`read_blob`、`read_confirmed`、`view_position` には `readOnlyHint: true` を付ける。
 
 #### `append`
 
@@ -357,7 +361,8 @@ ALTER TABLE confirmed_logs ADD COLUMN global_memory TEXT;  -- その時点の全
   "has_new": true, "new_count": 12,      // since より後の、自分以外の投稿
   "by_agent": [ { "posted_by": "muse", "last_seq": 1402, "last_received_at": "..." } ],
   "by_venue": [ { "venue": "Muse / 執筆サイドチャット", "last_seq": 1402, "last_time": "..." } ],
-  "latest_confirmed": { "label": "2026-12-11", "version": 1, "registered_at": "..." }
+  "latest_confirmed": { "label": "2026-12-11", "version": 1, "registered_at": "..." },
+  "view_url_template": "https://otoori.example.workers.dev/view?around={seq}#m{seq}"   // 追記47。PUBLIC_URL がなければパスだけ
 }
 ```
 
@@ -426,7 +431,7 @@ ALTER TABLE confirmed_logs ADD COLUMN global_memory TEXT;  -- その時点の全
 
 ### 5.3 素の HTTP の窓口
 
-- MCP を使えない場面のために、同じ処理を `POST /api/append`、`GET /api/read`（`occurred_from`・`occurred_to` で話した時刻の範囲）、`GET /api/peek`、`GET /api/blob/:id`、`POST /api/confirm`、`GET /api/confirmed` でも受ける。
+- MCP を使えない場面のために、同じ処理を `POST /api/append`、`GET /api/read`（`occurred_from`・`occurred_to` で話した時刻の範囲）、`GET /api/peek`、`GET /api/blob/:id`、`POST /api/confirm`、`GET /api/confirmed`、`GET /api/view/position`、`POST /api/view/show` でも受ける。
 - 全文検索（`search`）は MCP にだけ置き、ここには置かない（Issue #2 の決定）。
 - トークン、入出力、検証は MCP と同じで、MCP のツールはこの関数を呼ぶ薄い層になる。
 - Muse はこの窓口も呼べると申告している（Issue #1）。
@@ -470,7 +475,10 @@ ALTER TABLE confirmed_logs ADD COLUMN global_memory TEXT;  -- その時点の全
 |---|---|
 | `GET /view` | 最新の流れ（生ログ）。話した時刻（なければ届いた時刻）の順に下へ並び、ページを開いた後の新着は自動で時刻の位置に入る |
 | `GET /view?mode=columns` | 会話ごとの列で見る（第3版）。`mode=single`（既定）は一本の流れ |
-| `GET /view?at=<seq>` | その投稿まで（時刻の順で）を読む。さかのぼりと、投稿への直接のリンクに使う。前の版の `?before=<seq>` も受ける |
+| `GET /view?around=<seq>#m<seq>` | 投稿の位置で開く（追記47）。その投稿の前後を 25 件ずつ出し、その投稿に目印（枠）を付けて画面の真ん中に出す。後ろが最新まで届いていれば新着を自動で足し、届いていなければ「それより後を読む」を置く。各投稿の `#番号` はこのリンク |
+| `GET /view?at=<seq>` | その投稿まで（時刻の順で）を読む。「それより前を読む」のさかのぼりに使う。前の版の `?before=<seq>` も受ける |
+| `GET /view/head?client=<id>` | 最新の seq。`client` を渡すと、その画面へのエージェントからの指示（`goto`）も返す（7.5 節） |
+| `POST /view/position` | 閲覧ページが、画面に出ている投稿の範囲を伝える（7.5 節） |
 | `GET /view/confirmed` | 確定版の一覧（ラベル、範囲、版） |
 | `GET /view/confirmed/:label` | 確定版 1 つ（最新版） |
 | `GET /view/blob/:id` | ブロブ 1 つ。テキストは整形して表示し、画像はそのまま表示する |
@@ -513,6 +521,7 @@ ALTER TABLE confirmed_logs ADD COLUMN global_memory TEXT;  -- その時点の全
   - 表示中の最後の `seq` より大きければ、`GET /view/fragment?since=<seq>` で新しいメッセージの HTML 断片を取って、話した時刻の位置に差し込む（遅れて届いた投稿は途中に入る。第3版）。断片は `seq` の順で返し、各メッセージに並びの時刻（`data-t`）と venue（`data-venue`）を持たせる。
   - 見た目にはプッシュと変わらない。
 - **タブが裏に回っている間は、ポーリングを止める。** 戻った時に一度確かめる。
+- 最新の流れ以外のページ（`around`・`at`）も、エージェントからの指示を受け取るために `/view/head` だけは 5 秒おきに見に来る（7.5 節）。新着の断片は取らない。
 - 理由：
   - 見る人は著者一人である。
   - 5 秒おきでも 1 時間に 720 回の小さな読みで済み、Worker と D1 の負荷として小さい。
@@ -524,6 +533,24 @@ ALTER TABLE confirmed_logs ADD COLUMN global_memory TEXT;  -- その時点の全
 
 - `/view/*` は Cloudflare Access の内側に置き、著者のメールアドレス（ワンタイムコード）か GitHub アカウントだけを通す。
 - `/mcp` と `/api/*` は Access の対象から外し、トークンで守る。
+
+### 7.5 著者が見ている位置と、画面を動かす指示（追記47）
+
+- **位置を伝える**：流れのページ（最新・`around`・`at`）の JavaScript が、タブごとの印（`sessionStorage` に置く `client`）を作り、次の時に `POST /view/position` で `{ client, device, page, mode, visible, at_end, interacted, initial, ack }` を送る。
+  - スクロールが止まって 1.5 秒たった時（画面に出ている seq・表示モード・追従の状態が前回と同じなら送らない）。
+  - ページを開いた時（`initial`）、表示を切り替えた時、タブが前面に戻った時。
+  - `visible` は、ヘッダーの下から画面の下端までに出ている投稿の seq を、表示の上から順に 100 件まで。`device` は User-Agent からの大まかな見立て（Mac・iPhone・iPad・Android・Windows・Linux・その他）。
+  - `interacted` は、送る直前 3 秒以内に著者の操作（トラックパッド・タッチ・クリック）があった時、表示の切り替え、前面に戻った時、開いた時に立てる。新着への追従やエージェントの指示による動きでは立てない。立っている時だけ `interacted_at` を更新し、**`interacted_at` が一番新しい画面を「今見ている画面」とする**（Mac とスマホの両方で開いていれば、あとで触った方）。
+- **`view_position`**：今見ている画面の最後の位置を `viewing` に返す（`visible_seqs`・`first_seq`・`last_seq`・`mode`・`at_end`・`reported_at`・`seconds_since_report`・`last_interaction_at`、その位置を開く `view_url`）。ほかの画面は `other_screens` に機器と最後の操作時刻だけ。本文は返さない。画面を閉じても最後の位置は残るので、鮮度は経過秒で判断する。
+- **`view_show`**：入力 `{ "seq": 120, "wait": true }`。投稿があることを確かめ、今見ている画面の行に指示（`goto_seq`・`goto_id`・`goto_at`）を置く。閲覧ページは 5 秒おきの `GET /view/head?client=<id>` で指示を受け取り、まず `ack` を付けて位置を送って指示を消してから動く。
+  - その投稿がページにあれば、画面の真ん中までスクロールして目印を付ける（追従はやめ、読んでいる位置の保持の目印をその投稿にする）。なければ `/view?around=<seq>` を開き直す。
+  - サーバーは指示が消えるまで 1 秒おきに 1 行を読み、最大 8 秒待って `delivered` を返す（`wait: false` なら待たない）。タブが裏にある間はポーリングしないので届かない。5 分を過ぎた指示は捨てる（後で前面に出たタブが急に動かないように）。
+  - 開いている画面がない時は `delivered: false`・`reason: "no_screen"` と、その投稿の位置で開く `view_url` を返す。
+- **よそからの書き込みを受けない**：`POST /view/position` は Access の内側にあり、`Origin` と `Sec-Fetch-Site` が同じサイトでない時は 403、本文が JSON でない時は 415 にする。
+- **D1 の使用量の見積もり**（無料枠：読み 1 日 500 万行、書き 1 日 10 万行）：
+  - 書き：位置の報告 1 回で 1 行（操作の時刻が変わる時は索引も 1 行）。スクロールが止まった時だけ、中身が変わった時だけ送るので、よく読む日でも報告は数百回、書きは多くて 2,000 行ほど（無料枠の 2%）。指示と受け取りは 1 回 1 行ずつ。
+  - 読み：5 秒おきの `/view/head` が、最新の seq（1 行）と指示の確認（主キーで 1 行）で 2 行。前面に出ているタブ 1 枚を 16 時間開いて約 2.3 万行（0.5%）。`view_position` は索引で 5 行まで、`view_show` は最大 9 行。
+- 位置は著者が見ている範囲を伝えるだけで、読んだ・読んでいないの記録にはしない（未読の考え方は持たない。SPEC 追記46）。
 
 ## 8. 要件ごとの実現可能性
 

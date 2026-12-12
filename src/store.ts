@@ -12,6 +12,7 @@ import type { Agent, Env } from "./env";
 import { invalid, OtooriError } from "./errors";
 import { nowUtc, toRange, toUtc, type UtcRange } from "./time";
 import { bytesToBase64, charLength, randomId } from "./util";
+import { viewUrlTemplate } from "./viewpos";
 
 export const MAX_MESSAGES_PER_APPEND = 100;
 export const MAX_MESSAGES_PER_CONFIRM = 2000;
@@ -611,6 +612,8 @@ export interface PeekResult {
   by_agent: { posted_by: string; last_seq: number; last_received_at: string }[];
   by_venue: { venue: string; last_seq: number; last_time: string }[];
   latest_confirmed: { label: string; version: number; registered_at: string } | null;
+  /** 閲覧ページでその投稿の位置を開く URL の形。{seq} に seq を入れる（著者に「ここ」を示す時に使う） */
+  view_url_template: string;
 }
 
 /** 本文を返さずに、板の今の様子だけを返す（Issue #2 の peek）。読む側の便宜で、読み方を縛らない */
@@ -645,6 +648,7 @@ export async function peek(env: Env, agent: Agent, input: unknown): Promise<Peek
     by_agent: byAgent.results as PeekResult["by_agent"],
     by_venue: byVenue.results as PeekResult["by_venue"],
     latest_confirmed: (latest.results[0] as PeekResult["latest_confirmed"]) ?? null,
+    view_url_template: viewUrlTemplate(env),
   };
 }
 

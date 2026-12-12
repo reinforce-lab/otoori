@@ -3,6 +3,7 @@ import { resolveAgent } from "./auth";
 import type { Env } from "./env";
 import { OtooriError } from "./errors";
 import { append, confirm, peek, read, readBlob, readConfirmed } from "./store";
+import { viewPosition, viewShow } from "./viewpos";
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json; charset=utf-8" } });
@@ -51,6 +52,8 @@ export async function handleApi(request: Request, env: Env, url: URL): Promise<R
       }
       return json(await readConfirmed(env, q));
     }
+    if (path === "/api/view/position" && method === "GET") return json(await viewPosition(env, agent, {}));
+    if (path === "/api/view/show" && method === "POST") return json(await viewShow(env, agent, await jsonBody(request)));
     const blob = /^\/api\/blob\/([^/]+)$/.exec(path);
     if (blob && method === "GET") return json(await readBlob(env, { blob_id: decodeURIComponent(blob[1]) }));
     return json({ error: { code: "not_found", message: "そのパスはありません" } }, 404);

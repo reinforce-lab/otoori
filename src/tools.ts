@@ -1,7 +1,8 @@
-// 7 つのツールの定義。MCP の tools/list はこれをそのまま返し、素の HTTP も同じ関数を呼ぶ（search だけは MCP のみ）。
+// 9 つのツールの定義。MCP の tools/list はこれをそのまま返し、素の HTTP も同じ関数を呼ぶ（search だけは MCP のみ）。
 import { IMAGE_TYPES, TEXT_TYPES } from "./blobs";
 import type { Agent, Env } from "./env";
 import { append, confirm, peek, read, readBlob, readConfirmed, search } from "./store";
+import { viewPosition, viewShow } from "./viewpos";
 
 const utcTime = {
   type: "string",
@@ -137,7 +138,7 @@ export const TOOLS: ToolDef[] = [
     name: "peek",
     title: "板の様子を見る",
     description:
-      "本文を返さず、板の今の様子だけを返す：板全体の最新 seq、since より後に自分以外の投稿があるか（has_new と件数。since を省くと自分の最後の投稿より後）、投稿者ごと・venue ごとの最新、最後に登録された確定版。読み始める前の軽い確認に使える。",
+      "本文を返さず、板の今の様子だけを返す：板全体の最新 seq、since より後に自分以外の投稿があるか（has_new と件数。since を省くと自分の最後の投稿より後）、投稿者ごと・venue ごとの最新、最後に登録された確定版。読み始める前の軽い確認に使える。閲覧ページでその投稿の位置を開く URL の形（view_url_template。{seq} に seq を入れる）も返すので、著者に「ここ」を示す時はこのリンクを添えられる。",
     inputSchema: {
       type: "object",
       properties: { since: { type: "string", description: "任意。この seq より後に、自分以外の投稿があるかを見る" } },
@@ -163,6 +164,31 @@ export const TOOLS: ToolDef[] = [
     },
     annotations: { title: "記録を探す", readOnlyHint: true, openWorldHint: false },
     run: search,
+  },
+  {
+    name: "view_position",
+    title: "著者が見ている位置を読む",
+    description:
+      "著者がいま閲覧ページのどこを見ているかを返す。閲覧ページはスクロールが止まった時などに、画面に出ている投稿の seq を伝えてくる。最後に著者が操作した画面（Mac とスマホの両方で開いていれば、あとで触った方）の、最後に届いた位置を viewing に返す：画面に出ていた seq（visible_seqs、表示の上から順）、先頭と末尾（first_seq・last_seq）、表示モード（single：一本の流れ / columns：会話ごとの列）、一番下で新着に追従しているか（at_end）、届いた時刻と経過秒。著者が「いま見ているここ」「このあたり」と言った時に、どの投稿かを知るのに使う。本文は返さないので、中身は read で読む。画面を閉じても最後の位置は残るので、鮮度は seconds_since_report で判断する。",
+    inputSchema: { type: "object", properties: {} },
+    annotations: { title: "著者が見ている位置を読む", readOnlyHint: true, openWorldHint: false },
+    run: viewPosition,
+  },
+  {
+    name: "view_show",
+    title: "閲覧ページを投稿まで動かす",
+    description:
+      "開いている閲覧ページ（最後に著者が操作した画面）を、指定した投稿（seq）までスクロールさせ、目印を付ける。その投稿がページに読み込まれていなければ、その投稿の位置でページを開き直す。閲覧ページは 5 秒おきに指示を見に来るので、画面が受け取るまで最大 8 秒ほど待ち、受け取ったかを delivered で返す（wait: false なら待たずに返す）。タブが裏にある・閉じている時は届かない（5 分を過ぎた指示は捨てる）。届かなかった時や、画面を動かさずに場所だけ示したい時は、返り値の view_url を著者に渡せばその投稿の位置で開ける。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        seq: { type: ["integer", "string"], description: "出したい投稿の seq" },
+        wait: { type: "boolean", description: "任意。false なら画面が受け取るのを待たずに返す（既定 true）" },
+      },
+      required: ["seq"],
+    },
+    annotations: { title: "閲覧ページを投稿まで動かす", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    run: (env, agent, args) => viewShow(env, agent, args),
   },
   {
     name: "read_blob",
