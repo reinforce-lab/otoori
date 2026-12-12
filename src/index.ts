@@ -2,11 +2,13 @@
 //   /mcp     MCP（Streamable HTTP・ステートレス・JSON 応答）。ベアラートークン（案 A）か OAuth のアクセストークン（案 C）で守る
 //   /api/... 素の HTTP の窓口（MCP と同じ処理）。ベアラートークンで守る
 //   /view/.. 読み取り専用ページ。Cloudflare Access の内側に置く
+//   /skill, /skills/.. エージェント向けの手引き（スキル）。リポジトリで公開している SKILL.md と同じ中身なので、トークンなしで読める
 //   /authorize, /oauth/*, /.well-known/oauth-*  案 C の認可サーバー（OAuth を設定した時だけ開く）
 import { handleApi } from "./api";
 import type { Env } from "./env";
 import { handleMcp } from "./mcp";
 import { getOAuthProvider, oauthBaseUrl } from "./oauth";
+import { handleSkillHttp } from "./skill-http";
 import { handleView } from "./view";
 
 const OTR_BEARER = /^Bearer\s+otr_/i;
@@ -29,6 +31,7 @@ export default {
       if (path === "/view" || path.startsWith("/view/")) return await handleView(request, env, url);
       if (path === "/") return Response.redirect(new URL("/view", url).toString(), 302);
       if (path === "/healthz") return new Response("ok");
+      if (path === "/skill" || path === "/skill/" || path.startsWith("/skills/")) return await handleSkillHttp(request, path);
       if (base) return await getOAuthProvider(base).fetch(request, env, ctx);
       return new Response("Not Found", { status: 404 });
     } catch (e) {

@@ -66,7 +66,7 @@ describe("MCP トランスポート（仕様書 5.1 節）", () => {
 
   it("知らないメソッドは -32601、知らないツールは -32602、壊れた JSON は 400", async () => {
     const a = await makeAgent();
-    expect(((await (await mcp(a.token, "resources/list")).json()) as any).error.code).toBe(-32601);
+    expect(((await (await mcp(a.token, "prompts/list")).json()) as any).error.code).toBe(-32601);
     expect(((await (await mcp(a.token, "tools/call", { name: "purge", arguments: {} })).json()) as any).error.code).toBe(-32602);
     const bad = await fetchWorker("/mcp", {
       method: "POST",

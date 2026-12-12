@@ -5,6 +5,8 @@
 	"compatibility_date": "2026-12-01",
 	// 案 C（OAuth）で Client ID Metadata Document を取りに行く時の SSRF 対策（workers-oauth-provider の要件）
 	"compatibility_flags": ["global_fetch_strictly_public"],
+	// skills/ の SKILL.md を文字列として Worker に焼き込む（src/skills.ts。正本はリポジトリのファイル一つ）
+	"rules": [{ "type": "Text", "globs": ["**/*.md"], "fallthrough": true }],
 	"d1_databases": [
 		{
 			"binding": "DB",

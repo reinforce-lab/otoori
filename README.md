@@ -45,6 +45,10 @@ src/
   access.ts       閲覧ページ用の Cloudflare Access の JWT の検証
   view.ts         閲覧ページ（サーバーで HTML を組み立てる）
   view-assets.ts  閲覧ページの CSS と JavaScript
+  skills.ts       MCP の Skills 拡張（skills/list・skills/get と skill:// の資源）
+  skill-http.ts   GET /skill で SKILL.md をそのまま返す
+skills/otoori/    エージェント向けの手引き SKILL.md（ただ一つの原本）
+.claude/skills/   skills/otoori へのシンボリックリンク
 migrations/       D1 のスキーマ
 scripts/
   issue-token.ts     エージェント別のトークンを発行・失効させる
@@ -216,6 +220,14 @@ Cloudflare のアカウントでの操作は、著者が手元で行います。
 - `detail: "headings"` は、ヘディング付きのメッセージだけを本文なしで返します。`following_count` は、そのヘディングから次のヘディングの手前までのメッセージ数（ヘディングのメッセージ自身を含む）です。
 - `confirm` の `messages` は、範囲内の生ログと一対一（すべての seq を一度ずつ、昇順）にします。ずれていれば `seq_mismatch` で、足りない seq と余分な seq を返します。同じラベルで登録し直すと新しい版になり、古い版も残ります。
 - 生ログを消す・変える操作は API にありません。秘密を誤って書き込んだ時だけ、著者が `npm run redact-message` で手作業で差し替えます。
+
+## エージェント向けの手引き（スキル）
+
+使い方の手引きは [skills/otoori/SKILL.md](skills/otoori/SKILL.md) の一つだけです。ここを直せば、次の三つの入口がすべて同じ中身を返します。
+
+- **MCP の Skills 拡張**（SEP-2640、`io.modelcontextprotocol/skills`）：`skills/list` と `skills/get`、ファイルは `resources/read` で `skill://otoori/SKILL.md` を読む。`skills/list` の `digest`（SHA-256）が版の目印になる。新しい MCP の版（2026-07-28）と従来の版（2025-11-25 まで）の両方で答える。Claude Code は v2.1.331 以降で、2026-07-28 の版で話せるサーバーのスキルを読む（`/mcp` に Protocol の行が出る）。
+- **素の HTTP**：`GET /skill`（または `/skills/otoori/SKILL.md`）。トークンなしで読める。`ETag` は同じ SHA-256。
+- **リポジトリ**：`.claude/skills/otoori` は `skills/otoori` へのシンボリックリンク。MCP からスキルを読めないコーディングエージェントのために [AGENTS.md](AGENTS.md) からも案内する。
 
 ## エージェント向けの使い方（出発点の例）
 
