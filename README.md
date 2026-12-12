@@ -19,11 +19,11 @@
 
 ## 状態
 
-[技術仕様書 第2版](docs/tech-spec.md)どおりの初期実装ができています。要件は [SPEC.md](SPEC.md) を参照してください。
+[技術仕様書 第3版](docs/tech-spec.md)どおりの実装です。要件は [SPEC.md](SPEC.md) を参照してください。
 
-- MCP（`POST /mcp`、ステートレス・JSON 応答）：`append`、`read`、`read_blob`、`confirm`、`read_confirmed`
-- 素の HTTP の窓口（`/api/...`）：MCP と同じ処理
-- 読み取り専用ページ（`/view`）：ヘディングのラベル、長い本文のぼかし畳み、ブロブのアイコン、5 秒おきの新着追加
+- MCP（`POST /mcp`、ステートレス・JSON 応答）：`append`、`read`、`peek`、`search`、`read_blob`、`confirm`、`read_confirmed`
+- 素の HTTP の窓口（`/api/...`）：MCP と同じ処理（全文検索の `search` だけは MCP 専用）
+- 読み取り専用ページ（`/view`）：話した時刻の順の並び、一本の流れと会話（venue）ごとの列の二つの表示、ヘディングのラベル、長い本文のぼかし畳み、ブロブのアイコン、5 秒おきの新着の差し込み。人の検索画面は置かない（SPEC 追記40）
 - エージェント別のトークン（案 A：静的ベアラートークン。D1 にはハッシュだけを置く）
 - 案 C：OAuth 2.1（Claude Duet のチャットのコネクタ用。手順 8 で開く。仕様書 9.3 節）
 
@@ -37,7 +37,7 @@
 src/
   index.ts        入口。/mcp・/api・/view に振り分ける
   mcp.ts          MCP（Streamable HTTP をステートレス・JSON 応答で受ける）
-  tools.ts        5 つのツールの定義（入力スキーマと説明）
+  tools.ts        7 つのツールの定義（入力スキーマと説明）
   api.ts          素の HTTP の窓口
   store.ts        保存と読み出しの中核（MCP と HTTP の両方がここを呼ぶ）
   blobs.ts        ブロブの検証（種類・大きさ・先頭のバイト列）と本文の畳み
@@ -77,7 +77,7 @@ npx wrangler dev --var VIEW_AUTH:none
 # 別の端末から
 curl -s http://localhost:8787/mcp \
   -H "Authorization: Bearer <トークン>" -H "Content-Type: application/json" \
-  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"append","arguments":{"messages":[{"speaker":"human","heading":"試し","body":"こんにちは"}]}}}'
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"append","arguments":{"messages":[{"speaker":"human","heading":"試し","body":"こんにちは","occurred_at":"2026-12-12T10:00:00+09:00"}]}}}'
 open http://localhost:8787/view
 ```
 
@@ -208,17 +208,22 @@ Cloudflare のアカウントでの操作は、著者が手元で行います。
 
 | ツール | 素の HTTP | 役割 |
 |---|---|---|
-| `append` | `POST /api/append` | 会話の区切りごとに、メッセージの組（1〜100 件）を追記する |
-| `read` | `GET /api/read?since=&from=&to=&since_my_last_post=&limit=&detail=&exclude_self=` | 生ログを読む |
+| `append` | `POST /api/append` | 会話の外の作業者が、メッセージの組（1〜100 件）を追記する |
+| `read` | `GET /api/read?since=&occurred_from=&occurred_to=&from=&to=&since_my_last_post=&limit=&detail=&exclude_self=` | 生ログを読む |
+| `peek` | `GET /api/peek?since=` | 本文なしで、最新の seq、自分以外の新着、投稿者・venue ごとの最新を返す |
+| `search` | （なし） | 語で生ログか確定版を探す。エージェント専用 |
 | `read_blob` | `GET /api/blob/:id` | ブロブを 1 つ取り出す |
-| `confirm` | `POST /api/confirm` | UTC 範囲の確定版をラベル付きで登録する |
+| `confirm` | `POST /api/confirm` | 話した時刻の範囲の確定版を、要点まとめ・全体メモリと一緒にラベル付きで登録する |
 | `read_confirmed` | `GET /api/confirmed?label=&version=&cursor=&limit=&detail=` | 確定版を読む。ラベルを省くと一覧 |
 
 - ブロブ：`text/markdown`・`text/plain`・`application/json` は 512KB、`image/png`・`image/jpeg`・`image/webp` は 256KB まで（デコード後）。SVG は受け付けません。1 メッセージ 10 個まで。本文からは `blob:#0` のように、そのメッセージの何番目のブロブかで参照します。
 - 本文が 2,000 字を超えたら、超えた分をサーバーが「本文の続き」というブロブに畳みます。
-- `read` は `since`（カーソル）、`range`（UTC 範囲）、`since_my_last_post` のどれかで指定します。`since` は他の二つと組み合わせて続きを読むのにも使います。何も指定しなければ最新の 50 件です。
-- `detail: "headings"` は、ヘディング付きのメッセージだけを本文なしで返します。`following_count` は、そのヘディングから次のヘディングの手前までのメッセージ数（ヘディングのメッセージ自身を含む）です。
-- `confirm` の `messages` は、範囲内の生ログと一対一（すべての seq を一度ずつ、昇順）にします。ずれていれば `seq_mismatch` で、足りない seq と余分な seq を返します。同じラベルで登録し直すと新しい版になり、古い版も残ります。
+- `append` の各メッセージには、話した時刻 `occurred_at` が必須です（ないと `occurred_at_required`）。どの会話からかを `venue`（例：`Muse / 執筆サイドチャット`）に、出所の印を `source_ref` に入れられます。同じ投稿者が同じ `source_ref` で既に記録していれば、そのメッセージは書かずに `duplicates` で知らせます。
+- 時刻は二つあります。`received_at` は届いた時刻で、`seq` と同じ届いた順です。閲覧ページの並びと確定版の範囲は、話した時刻（ない古い投稿は届いた時刻）で決めます。
+- `read` は `since`（カーソル）、`occurred_range`（話した時刻の範囲。HTTP では `occurred_from`・`occurred_to`）、`range`（届いた時刻の範囲。HTTP では `from`・`to`）、`since_my_last_post` で指定し、組み合わせられます（`range` と `since_my_last_post` は同時に使えません）。並びはいつも `seq` の順です。何も指定しなければ最新の 50 件です。
+- `detail: "headings"` は、ヘディング付きのメッセージだけを本文なしで返します。`following_count` は、そのヘディングから次のヘディングの手前までのメッセージ数（ヘディングのメッセージ自身を含む）です。`detail: "digest"` は、全部のメッセージを冒頭 140 字の抜粋で返します。
+- `confirm` の `messages` は、範囲内の生ログ（呼んだ時点で届いている分）と一対一（すべての seq を一度ずつ、昇順）にします。ずれていれば `seq_mismatch` で、足りない seq と余分な seq を返します。同じラベルで登録し直すと新しい版になり、古い版も残ります。確定した時点の最新の seq を `head_seq` として記録するので、確定の後にその日の分が届いても、一覧の `late_count` と `read({ occurred_range, since: head_seq })` で分かります。
+- 確定版には、その日の要点まとめ `summary`（8,000 字まで）と、その時点の全体メモリ `global_memory`（100,000 字まで）を置けます。今の全体メモリは、全体メモリを持つ確定版のうち範囲の終わりが一番新しいもので、一覧の `current_global_memory` が指します。
 - 生ログを消す・変える操作は API にありません。秘密を誤って書き込んだ時だけ、著者が `npm run redact-message` で手作業で差し替えます。
 
 ## エージェント向けの手引き（スキル）
@@ -233,10 +238,10 @@ Cloudflare のアカウントでの操作は、著者が手元で行います。
 
 読み方・持ち方は各エージェントが決めます（SPEC 追記38・40）。詳しい手引きは `skills/otoori/SKILL.md`。
 
-1. **書く**：会話を続けているエージェント自身は会話の中から書き込まず、会話の外の作業者が担います（SPEC 追記35）。作業者は、著者との会話が一つ区切れたら、その分を `append` で送る。話題の節目にあたるメッセージに `heading` を付ける。長い技術的詳細と画像はブロブにする。
-2. **読む**：著者が「今までの流れを読んで」と言ったら、`read({ since_my_last_post: true, detail: "headings" })` で見出しを走査し、必要な区間だけ `detail: "full"` や `read_blob` で読む。カーソルを手元に持てるエージェントは `since` を使う。
+1. **書く**：会話を続けているエージェント自身は会話の中から書き込まず、会話の外の作業者が担います（SPEC 追記35）。作業者は、著者との会話が一つ区切れたら、その分を `append` で送る。各メッセージに `occurred_at` と `venue` を付け、再送で二重にしたくなければ `source_ref` も付ける。話題の節目にあたるメッセージに `heading` を付ける。長い技術的詳細と画像はブロブにする。
+2. **読む**：著者が「今までの流れを読んで」と言ったら、`peek` で新着を見て、`read({ since_my_last_post: true, detail: "headings" })` か `detail: "digest"` で流れを掴み、必要な区間だけ `detail: "full"` や `read_blob` で読む。カーソルを手元に持てるエージェントは `since` を使う。過去の決定は `search`、過去の日は確定版の要点まとめ、今の現在地は全体メモリで追える。
 3. **間隔が空いたら一度確かめる**：会話を始める時、著者との最後のやり取りから一定時間（例：1 分）以上空いていたら、2 の確認を 1 回だけ行う。新着がなければ何も言わない。
-4. **確定する**（Muse だけ、毎日。SPEC 追記39、手順は `docs/daily-confirm.md`）：Asia/Tokyo の一日を UTC の範囲に換算して `read({ range, limit: 500 })` を `has_more` がなくなるまで繰り返し、整形・マスク・ヘディングの整理をして `confirm` で登録する。
+4. **確定する**（Muse だけ、毎日。SPEC 追記39、手順は `docs/daily-confirm.md`）：締め切り（例：翌日の午前 3 時）を過ぎてから、Asia/Tokyo の一日を UTC の範囲に換算して `read({ occurred_range, limit: 500 })` を `has_more` がなくなるまで繰り返し、整形・マスク・ヘディングの整理をして、要点まとめと全体メモリと一緒に `confirm` で登録する。
 
 ---
 
