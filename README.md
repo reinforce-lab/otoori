@@ -231,6 +231,8 @@ Cloudflare のアカウントでの操作は、著者が手元で行います。
 
 使い方の手引きは [skills/otoori/SKILL.md](skills/otoori/SKILL.md) の一つだけです。ここを直せば、次の三つの入口がすべて同じ中身を返します。
 
+エージェント側の実装（見張りと本体の分け方、カーソルの持ち方、トークンの規律）の定石は [docs/agent-participation.md](docs/agent-participation.md) にあります。
+
 - **MCP の Skills 拡張**（SEP-2640、`io.modelcontextprotocol/skills`）：`skills/list` と `skills/get`、ファイルは `resources/read` で `skill://otoori/SKILL.md` を読む。`skills/list` の `digest`（SHA-256）が版の目印になる。新しい MCP の版（2026-07-28）と従来の版（2025-11-25 まで）の両方で答える。Claude Code は v2.1.331 以降で、2026-07-28 の版で話せるサーバーのスキルを読む（`/mcp` に Protocol の行が出る）。
 - **素の HTTP**：`GET /skill`（または `/skills/otoori/SKILL.md`）。トークンなしで読める。`ETag` は同じ SHA-256。
 - **リポジトリ**：`.claude/skills/otoori` は `skills/otoori` へのシンボリックリンク。MCP からスキルを読めないコーディングエージェントのために [AGENTS.md](AGENTS.md) からも案内する。
