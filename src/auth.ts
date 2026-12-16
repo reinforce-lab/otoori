@@ -16,7 +16,7 @@ export async function resolveAgent(request: Request, env: Env): Promise<Agent> {
   if (!token.startsWith("otr_") || token.length > 200) throw unauthorized("トークンが正しくありません");
   const hash = await sha256Hex(token);
   const agent = await env.DB.prepare(
-    "SELECT id, display_name FROM agents WHERE token_hash = ? AND revoked_at IS NULL",
+    "SELECT id, display_name, scope, for_agent FROM agents WHERE token_hash = ? AND revoked_at IS NULL",
   )
     .bind(hash)
     .first<Agent>();

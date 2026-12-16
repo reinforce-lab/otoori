@@ -2,7 +2,7 @@
 import { resolveAgent } from "./auth";
 import type { Env } from "./env";
 import { OtooriError } from "./errors";
-import { append, confirm, peek, read, readBlob, readConfirmed } from "./store";
+import { append, confirm, peek, peekMin, read, readBlob, readConfirmed } from "./store";
 import { viewPosition, viewShow } from "./viewpos";
 
 const json = (body: unknown, status = 200) =>
@@ -36,6 +36,14 @@ export async function handleApi(request: Request, env: Env, url: URL): Promise<R
     const agent = await resolveAgent(request, env);
     const path = url.pathname;
     const method = request.method;
+    // peek スコープのトークンは GET /api/peek-min だけを通す（案1の見張り用。それ以外は 403）
+    if (agent.scope === "peek" && !(path === "/api/peek-min" && method === "GET")) {
+      throw new OtooriError("forbidden", "このトークンは peek-min 専用です", 403);
+    }
+    if (path === "/api/peek-min" && method === "GET") {
+      const since = url.searchParams.get("since");
+      return json(await peekMin(env, agent, since === null ? {} : { since }));
+    }
     if (path === "/api/append" && method === "POST") return json(await append(env, agent, await jsonBody(request)));
     if (path === "/api/read" && method === "GET") return json(await read(env, agent, readQuery(url)));
     if (path === "/api/peek" && method === "GET") {

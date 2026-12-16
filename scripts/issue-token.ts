@@ -4,6 +4,7 @@
 // 使い方：
 //   npm run issue-token -- --agent muse --name "Muse" --remote
 //   npm run issue-token -- --agent duet-macstudio --name "Claude Duet (Mac Studio)" --remote
+//   npm run issue-token -- --agent muse-peek --scope peek --for-agent muse --remote  # peek-min 専用（案1の見張り用）
 //   npm run issue-token -- --agent muse --revoke --remote      # 失効させる
 //   --local を付けると wrangler dev 用のローカル D1 に入れる。--dry-run は SQL を表示するだけ
 //
@@ -14,6 +15,8 @@ import { execFileSync } from "node:child_process";
 interface Args {
   agent?: string;
   name?: string;
+  scope?: string;
+  forAgent?: string;
   db: string;
   target: "--remote" | "--local";
   revoke: boolean;
@@ -33,6 +36,8 @@ function parseArgs(argv: string[]): Args {
     };
     if (a === "--agent") args.agent = next();
     else if (a === "--name") args.name = next();
+    else if (a === "--scope") args.scope = next();
+    else if (a === "--for-agent") args.forAgent = next();
     else if (a === "--db") args.db = next();
     else if (a === "--remote" || a === "--local") target = a;
     else if (a === "--revoke") args.revoke = true;
@@ -71,15 +76,23 @@ function main() {
     return;
   }
 
+  const scope = args.scope ?? "full";
+  if (scope !== "full" && scope !== "peek") throw new Error("--scope は full か peek です");
+  if (args.forAgent !== undefined && !/^[a-z0-9][a-z0-9-]{0,31}$/.test(args.forAgent)) {
+    throw new Error("--for-agent は英小文字・数字・ハイフンで 32 字まで");
+  }
+  const forAgent = scope === "peek" ? (args.forAgent ?? null) : null;
+
   const token = `otr_${agent}_${randomBytes(32).toString("base64url")}`;
   const hash = createHash("sha256").update(token).digest("hex");
   const prefix = token.slice(0, `otr_${agent}_`.length + 4);
   const name = args.name ?? agent;
   const sql =
-    `INSERT INTO agents (id, display_name, token_hash, token_prefix, created_at) ` +
-    `VALUES (${sqlString(agent)}, ${sqlString(name)}, ${sqlString(hash)}, ${sqlString(prefix)}, ${sqlString(now)}) ` +
+    `INSERT INTO agents (id, display_name, token_hash, token_prefix, created_at, scope, for_agent) ` +
+    `VALUES (${sqlString(agent)}, ${sqlString(name)}, ${sqlString(hash)}, ${sqlString(prefix)}, ${sqlString(now)}, ` +
+    `${sqlString(scope)}, ${forAgent === null ? "NULL" : sqlString(forAgent)}) ` +
     `ON CONFLICT(id) DO UPDATE SET display_name = excluded.display_name, token_hash = excluded.token_hash, ` +
-    `token_prefix = excluded.token_prefix, revoked_at = NULL;`;
+    `token_prefix = excluded.token_prefix, revoked_at = NULL, scope = excluded.scope, for_agent = excluded.for_agent;`;
   runSql(args, sql);
 
   console.error(`エージェント「${name}」（${agent}）のトークンを発行しました。この表示は一度きりです。`);

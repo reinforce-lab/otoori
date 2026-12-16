@@ -652,6 +652,40 @@ export async function peek(env: Env, agent: Agent, input: unknown): Promise<Peek
   };
 }
 
+// ---------------------------------------------------------------- peek-min
+
+export interface PeekMinResult {
+  head_seq: number;
+  /** since より後に、自分以外の投稿があるか */
+  has_new: boolean;
+  /** since より後の、自分以外の投稿の数 */
+  new_count: number;
+}
+
+/**
+ * peek の最小版（案1「賢い poll」の見張り用）。返すのは {head_seq, has_new, new_count} だけ。
+ * 「自分」の判定は、peek スコープのトークンでは for_agent（無ければトークン自身）、
+ * 本体トークンではトークン自身。since を省いた時は、自分の最後の投稿の seq を基準にする（peek と同じ）。
+ */
+export async function peekMin(env: Env, agent: Agent, input: unknown): Promise<PeekMinResult> {
+  const q = isObject(input) ? input : {};
+  const selfId = agent.scope === "peek" ? (agent.for_agent ?? agent.id) : agent.id;
+  const head = await headSeq(env);
+  let since: number;
+  if (q.since !== undefined && q.since !== null && q.since !== "") since = cursorOf(q.since, "since");
+  else {
+    const row = await env.DB.prepare("SELECT coalesce(max(seq), 0) AS s FROM messages WHERE posted_by = ?")
+      .bind(selfId)
+      .first<{ s: number }>();
+    since = row?.s ?? 0;
+  }
+  const row = await env.DB.prepare("SELECT count(*) AS n FROM messages WHERE seq > ? AND seq <= ? AND posted_by <> ?")
+    .bind(since, head, selfId)
+    .first<{ n: number }>();
+  const n = row?.n ?? 0;
+  return { head_seq: head, has_new: n > 0, new_count: n };
+}
+
 // ---------------------------------------------------------------- search
 
 export const SEARCH_MAX_TERMS = 8;

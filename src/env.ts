@@ -27,4 +27,8 @@ export interface Env {
 export interface Agent {
   id: string;
   display_name: string;
+  /** トークンのスコープ。'full'（既定）は全可、'peek' は GET /api/peek-min のみ可。OAuth 由来は未設定＝ 'full' 扱い */
+  scope?: string | null;
+  /** scope='peek' の時に「自分」として判定するエージェント id。NULL ならトークン自身 */
+  for_agent?: string | null;
 }

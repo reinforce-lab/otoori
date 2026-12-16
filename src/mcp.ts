@@ -99,6 +99,11 @@ export async function handleMcp(request: Request, env: Env, authenticated?: Agen
     throw e;
   }
 
+  // peek スコープのトークンは MCP では何もさせない（窓口は GET /api/peek-min だけ）
+  if (agent.scope === "peek") {
+    return json(rpcError(null, -32001, "このトークンは peek-min 専用です"), 403);
+  }
+
   let payload: unknown;
   try {
     payload = await request.json();
