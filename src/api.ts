@@ -1,5 +1,5 @@
 // 素の HTTP の窓口（仕様書 5.3 節）。トークン・入出力・検証は MCP と同じで、同じ関数を呼ぶ。全文検索だけは置かない。
-import { PEEK_TOKEN_HEADER, resolveAgent, resolvePeekAgent } from "./auth";
+import { peekTokenFromHeaders, resolveAgent, resolvePeekAgent } from "./auth";
 import type { Env } from "./env";
 import { OtooriError } from "./errors";
 import { append, confirm, peek, peekMin, read, readBlob, readConfirmed } from "./store";
@@ -38,7 +38,7 @@ export async function handleApi(request: Request, env: Env, url: URL): Promise<R
     // GET /api/peek-min に専用ヘッダがある時は、そちらを優先して peek 専用の認証にする
     // （Authorization が中継層に上書きされる環境でも見張りが通るように。auth.ts の resolvePeekAgent の説明参照）
     const agent =
-      path === "/api/peek-min" && method === "GET" && request.headers.get(PEEK_TOKEN_HEADER) !== null
+      path === "/api/peek-min" && method === "GET" && peekTokenFromHeaders(request.headers) !== null
         ? await resolvePeekAgent(request, env)
         : await resolveAgent(request, env);
     // peek スコープのトークンは GET /api/peek-min だけを通す（案1の見張り用。それ以外は 403）
